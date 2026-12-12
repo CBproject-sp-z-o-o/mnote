@@ -13,6 +13,8 @@ struct MnoteApp: App {
         })
         .commands { MnoteCommands() }
 
+        Window("Tablet Tester", id: "tablet-tester") { TabletTesterView() }
+
         Settings { SettingsView() }
     }
 }
