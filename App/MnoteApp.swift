@@ -5,7 +5,14 @@ import SwiftUI
 struct MnoteApp: App {
     var body: some Scene {
         DocumentGroup(editor: { (document: MnoteDocument) in
-            DocumentEditorView(document: document).frame(minWidth: 600, minHeight: 400)
-        }, makeDocument: { _, _ in MnoteDocument() })
+            EditorWindow(document: document)
+        }, makeDocument: { _, _ in
+            let document = MnoteDocument()
+            AppPrefs.shared.configure(document.engine, isNew: true)
+            return document
+        })
+        .commands { MnoteCommands() }
+
+        Settings { SettingsView() }
     }
 }
