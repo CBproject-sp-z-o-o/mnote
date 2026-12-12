@@ -7,7 +7,11 @@ public enum RnoteFileError: Error, Sendable { case notGzip, unsupportedVersion(S
 public enum RnoteFile {
     public static let currentVersion = "0.15.0"
     /// Decodes any supported version (upgrading older layouts).
-    public static func decode(_ data: Data) throws -> Store { throw RnoteFileError.malformed("unimplemented") }
+    public static func decode(_ data: Data) throws -> Store {
+        try RnoteDecode.store(from: Gzip.decompress(data))
+    }
     /// Always writes version 0.15.0, numbers rounded to 3 decimals, gzip-compressed.
-    public static func encode(_ store: Store) throws -> Data { throw RnoteFileError.malformed("unimplemented") }
+    public static func encode(_ store: Store) throws -> Data {
+        try Gzip.compress(JSONWriter.data(RnoteEncode.json(store)))
+    }
 }
