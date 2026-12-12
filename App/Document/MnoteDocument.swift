@@ -2,6 +2,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import MnoteCore
+import MnoteEngine
 
 extension UTType {
     static let rnote = UTType(exportedAs: "dev.borovas.mnote.rnote")
@@ -10,7 +11,9 @@ extension UTType {
 /// Uses the macOS 27 SwiftUI `Document` protocol. Snapshot = `Store` (Sendable value type).
 @Observable
 final class MnoteDocument: SwiftUI.Document {
-    @MainActor var store = Store()
+    /// FROZEN SEAM: one Engine per open document. UI (WP7) and canvas (WP6) both use it.
+    @MainActor let engine = Engine()
+    @MainActor var store: Store { engine.store }
     @MainActor init() {}
 
     static var readableContentTypes: [UTType] { [.rnote] }
@@ -29,6 +32,6 @@ final class MnoteDocument: SwiftUI.Document {
 
     func reader(configuration: sending ReadConfiguration) -> sending Reader { Reader() }
     func writer(configuration: sending WriteConfiguration) -> sending Writer { Writer() }
-    @MainActor func apply(snapshot: sending Store, previous: sending Store?) async throws { store = snapshot }
+    @MainActor func apply(snapshot: sending Store, previous: sending Store?) async throws { engine.load(snapshot) }
     @MainActor func snapshot(contentType: UTType) async throws -> sending Store { store }
 }

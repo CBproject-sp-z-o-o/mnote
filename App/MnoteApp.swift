@@ -5,7 +5,7 @@ import SwiftUI
 struct MnoteApp: App {
     var body: some Scene {
         DocumentGroup(editor: { (document: MnoteDocument) in
-            Text("Strokes: \(document.store.strokes.keys.count)").frame(minWidth: 600, minHeight: 400)
+            DocumentEditorView(document: document).frame(minWidth: 600, minHeight: 400)
         }, makeDocument: { _, _ in MnoteDocument() })
     }
 }
