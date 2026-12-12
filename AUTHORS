@@ -1,0 +1,22 @@
+mnote — a native macOS port of Rnote
+====================================
+
+mnote authors:
+  borovas-dev
+
+mnote is a port of Rnote (https://github.com/flxzt/rnote), GPL-3.0-or-later,
+by The Rnote Authors, including:
+  Felix Zwettler, Óscar Fernández Díaz, Seio Inoue, Moritz Mechelk, PhilProg,
+  Silvan Schmidt, Doublonmousse, RayJW and all other Rnote contributors.
+
+The .rnote file format, pen behaviour and algorithms are derived from Rnote's source.
+Rough shapes follow the algorithms of Rough.js (https://roughjs.com, MIT).
+Stroke smoothing follows ink-stroke-modeler (Google, Apache-2.0) via ink-stroke-modeler-rs.
+
+Pen sounds (App/Resources/Sounds, see LICENSES.md there):
+  "Pencil, Writing, Close, A" by InspectorJ (freesound.org), CC-BY 3.0
+  "Typewriter Machine" by KVProds (freesound.org), CC0 1.0
+  "Typewriter bell & carriage reset" by knufds (freesound.org), CC0 1.0
+  marker sounds, CC0 1.0
+
+Test fixtures in Tests/Fixtures come from Rnote's misc/file-tests (GPL-3.0-or-later).
