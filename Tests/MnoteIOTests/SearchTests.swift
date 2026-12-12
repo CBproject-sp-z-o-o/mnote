@@ -19,7 +19,8 @@ import Testing
         return .bitmapImage(try ImageImport.bitmap(from: ctx.makeImage()!, at: origin))
     }
 
-    @Test func recognisesImageTextAndMapsRects() async throws {
+    // Vision text recognition is unavailable on GitHub-hosted VMs.
+    @Test(.disabled(if: ProcessInfo.processInfo.environment["CI"] != nil)) func recognisesImageTextAndMapsRects() async throws {
         var s = Store()
         s.document.config.layout = .infinite
         let origin = CGPoint(x: 300, y: 500)
