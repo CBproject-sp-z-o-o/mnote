@@ -9,6 +9,8 @@ final class OverlayView: NSView {
     unowned var canvas: CanvasView!
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidMoveToWindow() { NotificationCenter.default.addObserver(self, selector: #selector(highlightsChanged), name: .mnoteHighlightsChanged, object: nil) }
+    @objc private func highlightsChanged(_ n: Notification) { needsDisplay = true }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let canvas, let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -22,6 +24,11 @@ final class OverlayView: NSView {
         let px = 1 / z
         if let k = engine.liveStrokeKey, let live = engine.store.strokes[k] { Renderer.draw(live, in: ctx) }
         for s in o.strokes { Renderer.draw(s, in: ctx) }
+        let find = engine.findHighlights
+        for (i, r) in find.rects.enumerated() {
+            ctx.setFillColor(i == find.current ? CGColor(srgbRed: 1, green: 0.6, blue: 0, alpha: 0.5) : CGColor(srgbRed: 1, green: 0.9, blue: 0, alpha: 0.4))
+            ctx.fill(r.insetBy(dx: -3 * px, dy: -3 * px))
+        }
 
         if let v = o.verticalSpace {
             let d = engine.store.document

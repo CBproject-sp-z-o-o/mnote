@@ -16,7 +16,7 @@ enum JSONWriter {
         case let d as [String: Any]:
             s += "{"
             var first = true
-            for (k, x) in d {
+            for (k, x) in d.sorted(by: { $0.key < $1.key }) { // sorted: deterministic output (OCR cache key)
                 if !first { s += "," }
                 first = false
                 s += "\""; s += k; s += "\":"

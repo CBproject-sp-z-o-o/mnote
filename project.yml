@@ -25,6 +25,8 @@ targets:
     dependencies:
       - package: MnoteKit
         product: MnoteKit
+      - target: mnoteQuickLookPreview
+      - target: mnoteQuickLookThumbnail
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.borovas.mnote
@@ -52,6 +54,67 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension: [rnote]
               public.mime-type: [application/x-rnote]
+  mnoteQuickLookPreview:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Extensions/QuickLookPreview
+    dependencies:
+      - package: MnoteKit
+        product: MnoteKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.borovas.mnote.QuickLookPreview
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_IDENTITY: "-"
+    entitlements:
+      path: Extensions/QuickLookPreview/QuickLookPreview.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-only: true
+    info:
+      path: Extensions/QuickLookPreview/Info.plist
+      properties:
+        CFBundleDisplayName: mnote Preview
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.quicklook.preview
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PreviewProvider
+          NSExtensionAttributes:
+            QLSupportedContentTypes: [dev.borovas.mnote.rnote]
+            QLIsDataBasedPreview: true
+            QLSupportsSearchableItems: false
+  mnoteQuickLookThumbnail:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Extensions/QuickLookThumbnail
+    dependencies:
+      - package: MnoteKit
+        product: MnoteKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.borovas.mnote.QuickLookThumbnail
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_IDENTITY: "-"
+    entitlements:
+      path: Extensions/QuickLookThumbnail/QuickLookThumbnail.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-only: true
+    info:
+      path: Extensions/QuickLookThumbnail/Info.plist
+      properties:
+        CFBundleDisplayName: mnote Thumbnails
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.quicklook.thumbnail
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ThumbnailProvider
+          NSExtensionAttributes:
+            QLSupportedContentTypes: [dev.borovas.mnote.rnote]
+            QLThumbnailMinimumDimension: 16
 schemes:
   mnote:
     build:

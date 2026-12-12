@@ -23,6 +23,7 @@ struct EditorWindow: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
         } detail: {
             DocumentEditorView(document: document)
+                .findAndSpotlight(document: document)
                 .overlay(alignment: .bottom) {
                     if !engine.selection.isEmpty {
                         SelectionPalette(engine: engine).padding(.bottom, 16).transition(.opacity.combined(with: .scale(0.95)))
