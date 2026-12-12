@@ -9,6 +9,8 @@ struct DocumentEditorView: View {
 
     var body: some View {
         CanvasRepresentable(engine: document.engine, undoManager: undoManager)
+            .onAppear { document.undoManager = undoManager }
+            .onChange(of: undoManager) { document.undoManager = undoManager }
             .task { await DebugInject.runIfRequested(document.engine) }
     }
 }

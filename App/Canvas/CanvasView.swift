@@ -162,7 +162,8 @@ final class CanvasView: NSView {
             didFit = true
             if engine.store.strokes.keys.isEmpty, engine.camera.offset == .zero { engine.returnToOrigin(viewWidth: bounds.width) }
         }
-        let dirty = engine.takeDirtyRect()
+        // While a brush stroke is live it is drawn on the overlay; tiles are untouched until pen-up.
+        let dirty = engine.liveStrokeKey == nil ? engine.takeDirtyRect() : nil
         if dirty != nil { source.update(store: tileStore()) }
         let docBounds = engine.store.document.bounds, z = engine.camera.zoom
         if docBounds != lastDocBounds {
@@ -186,6 +187,7 @@ final class CanvasView: NSView {
     /// The store the tiles draw: the text stroke being edited is shown by the text view instead.
     private func tileStore() -> Store {
         var s = engine.store
+        if let k = engine.liveStrokeKey { s.strokes.slots[k.index].value = nil } // drawn by the overlay instead
         if let k = engine.editingText, case .text(var t)? = s.strokes[k] {
             t.text = ""
             s.strokes[k] = .text(t)

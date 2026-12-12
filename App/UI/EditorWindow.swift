@@ -95,7 +95,7 @@ struct EditorWindow: View {
             Button { state.addPage() } label: { Label("Add Page", systemImage: "doc.badge.plus") }
                 .disabled(engine.store.document.config.layout != .fixedSize).help("Add page")
         }
-        ToolbarItem(id: "docSettings") { DocumentSettingsButton(engine: engine) }
+        ToolbarItem(id: "docSettings") { DocumentSettingsButton(document: document) }
         ToolbarItem(id: "inspector", placement: .primaryAction) {
             Button { state.showInspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.trailing") }.help("Show or hide the inspector")
         }
@@ -103,7 +103,8 @@ struct EditorWindow: View {
 }
 
 private struct DocumentSettingsButton: View {
-    let engine: Engine
+    let document: MnoteDocument
+    var engine: Engine { document.engine }
     @State private var shown = false
     @State private var draft = DocDefaults()
 
@@ -114,7 +115,7 @@ private struct DocumentSettingsButton: View {
         } label: { Label("Document Settings", systemImage: "doc.badge.gearshape") }
         .help("Document settings")
         .popover(isPresented: $shown) {
-            DocumentSettingsForm(config: Binding(get: { draft }, set: { draft = $0; $0.apply(to: engine); engine.onRecord?() }))
+            DocumentSettingsForm(config: Binding(get: { draft }, set: { new in draft = new; document.editDocument { new.apply(to: $0) } }))
                 .frame(width: 380, height: 520)
         }
     }

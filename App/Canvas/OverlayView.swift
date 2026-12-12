@@ -20,6 +20,7 @@ final class OverlayView: NSView {
         ctx.translateBy(x: -cam.offset.x, y: -cam.offset.y)
         ctx.scaleBy(x: z, y: z)
         let px = 1 / z
+        if let k = engine.liveStrokeKey, let live = engine.store.strokes[k] { Renderer.draw(live, in: ctx) }
         for s in o.strokes { Renderer.draw(s, in: ctx) }
 
         if let v = o.verticalSpace {

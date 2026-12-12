@@ -129,3 +129,8 @@ extension Engine {
         return [.brush(BrushStroke(path: PenPath(start: b.lastEnd, segments: tail), style: s.style))]
     }
 }
+
+extension Engine {
+    /// The brush stroke currently being drawn (lives in the store; the canvas draws it on its fast overlay until pen-up).
+    public var liveStrokeKey: StrokeKey? { brush?.key }
+}

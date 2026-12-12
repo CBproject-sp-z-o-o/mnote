@@ -58,7 +58,7 @@ private struct DocumentDefaultsSettings: View {
             DocumentSettingsForm(config: $draft)
             HStack {
                 Spacer()
-                Button("Apply to Current Document") { if let e = ActiveEditor.state { draft.apply(to: e.engine); e.engine.onRecord?() } }
+                Button("Apply to Current Document") { if let e = ActiveEditor.state { e.document.editDocument { draft.apply(to: $0) } } }
                     .disabled(ActiveEditor.state == nil)
                 Button("Save as Default for New Documents") { AppPrefs.shared.docDefaults = draft }
                     .disabled(draft == AppPrefs.shared.docDefaults)

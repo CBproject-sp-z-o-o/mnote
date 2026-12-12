@@ -93,8 +93,8 @@ final class EditorState {
         engine.returnToOrigin(viewWidth: engine.camera.size.width)
     }
     func returnToOrigin() { engine.returnToOrigin(viewWidth: engine.camera.size.width) }
-    func addPage() { _ = engine.addPage(); engine.onRecord?() }
-    func removePage() { _ = engine.removePage(); engine.onRecord?() }
+    func addPage() { document.editDocument { _ = $0.addPage() } }
+    func removePage() { document.editDocument { _ = $0.removePage() } }
     func clearDocument() { engine.clear() }
 
     // MARK: Import
@@ -128,8 +128,7 @@ final class EditorState {
         guard let url = pendingXopp else { return }
         pendingXopp = nil
         do {
-            engine.load(try XoppImport.store(from: Data(contentsOf: url)))
-            engine.onRecord?()
+            document.replaceStore(try XoppImport.store(from: Data(contentsOf: url)))
         } catch { self.error = "Could not import \(url.lastPathComponent): \(error.localizedDescription)" }
     }
 

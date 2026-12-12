@@ -15,6 +15,32 @@ final class MnoteDocument: SwiftUI.Document {
     @MainActor let engine = Engine()
     @MainActor var store: Store { engine.store }
     @MainActor init() {}
+    /// Set by the editor view; used for undoable document-level edits made by the chrome.
+    @MainActor @ObservationIgnored var undoManager: UndoManager?
+
+    /// Undoable change to format/background/layout/pages (engine history covers strokes only).
+    @MainActor func editDocument(_ change: (Engine) -> Void) {
+        let old = engine.store.document
+        change(engine)
+        undoManager?.registerUndo(withTarget: self) { $0.restoreDocument(old) }
+    }
+
+    @MainActor private func restoreDocument(_ doc: MnoteCore.Document) {
+        let cur = engine.store.document
+        engine.setFormat(doc.config.format)
+        engine.setBackground(doc.config.background)
+        engine.setLayout(doc.config.layout)
+        while engine.store.document.height < doc.height - 0.5, engine.addPage() {}
+        while engine.store.document.height > doc.height + 0.5, engine.removePage() {}
+        undoManager?.registerUndo(withTarget: self) { $0.restoreDocument(cur) }
+    }
+
+    /// Whole-content replacement (e.g. .xopp import); undo reloads the previous content.
+    @MainActor func replaceStore(_ new: Store) {
+        let old = engine.store
+        engine.load(new)
+        undoManager?.registerUndo(withTarget: self) { $0.replaceStore(old) }
+    }
 
     static var readableContentTypes: [UTType] { [.rnote] }
 
