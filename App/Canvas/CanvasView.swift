@@ -29,6 +29,9 @@ final class CanvasView: NSView {
     var lastDocBounds = CGRect.null
     var zoomCommit: Task<Void, Never>?
     var didFit = false
+    /// Brush stroke just finished: kept on the overlay until its tiles are redrawn (avoids a blink on pen-up).
+    var committing: (key: StrokeKey, stroke: Stroke)?
+    var lastLiveKey: StrokeKey?
     var syncScheduled = false
 
     // Typewriter.
@@ -56,6 +59,7 @@ final class CanvasView: NSView {
         overlayView.autoresizingMask = [.width, .height]
         addSubview(overlayView)
         registerForDraggedTypes(Self.dropTypes)
+        source.onAwaitDone = { [ref = WeakRef(self)] in ref.value?.finishCommit() }
         engine.onRecord = { [ref = WeakRef(self)] in MainActor.assumeIsolated { ref.value?.registerUndo() } }
         engine.onEvent = { [ref = WeakRef(self)] e in MainActor.assumeIsolated { ref.value?.sounds.handle(e, enabled: ref.value?.engine.config.penSounds ?? false) } }
         updateAppearance()
@@ -163,7 +167,10 @@ final class CanvasView: NSView {
             if engine.store.strokes.keys.isEmpty, engine.camera.offset == .zero { engine.returnToOrigin(viewWidth: bounds.width) }
         }
         // While a brush stroke is live it is drawn on the overlay; tiles are untouched until pen-up.
-        let dirty = engine.liveStrokeKey == nil ? engine.takeDirtyRect() : nil
+        let live = engine.liveStrokeKey
+        if live == nil, let k = lastLiveKey, let st = engine.store.strokes[k] { committing = (k, st) }
+        lastLiveKey = live
+        let dirty = live == nil ? engine.takeDirtyRect() : nil
         if dirty != nil { source.update(store: tileStore()) }
         let docBounds = engine.store.document.bounds, z = engine.camera.zoom
         if docBounds != lastDocBounds {
@@ -173,6 +180,13 @@ final class CanvasView: NSView {
             scheduleZoomCommit()
         } else if let d = dirty {
             invalidateTiles(d)
+            if let c = committing {
+                source.await(tiles: tiles(covering: c.stroke.bounds))
+                // safety net in case a tile is never redrawn (e.g. scrolled away)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [ref = WeakRef(self), k = c.key] in
+                    MainActor.assumeIsolated { if ref.value?.committing?.key == k { ref.value?.finishCommit() } }
+                }
+            }
         }
         layoutTile()
         overlayView.needsDisplay = true
@@ -204,6 +218,11 @@ final class CanvasView: NSView {
         }
     }
 
+    func finishCommit() {
+        committing = nil
+        overlayView.needsDisplay = true
+    }
+
     /// Re-renders all tiles at the current zoom.
     func commitZoom() {
         zoomCommit?.cancel()
@@ -213,13 +232,31 @@ final class CanvasView: NSView {
         tile.setNeedsDisplay()
     }
 
-    private func invalidateTiles(_ r: CGRect) {
-        guard !r.isInfinite else { tile.setNeedsDisplay(); return }
+    private func layerRect(_ r: CGRect) -> CGRect {
         let b = engine.store.document.bounds, z = renderedZoom
         var l = CGRect(x: (r.minX - b.minX) * z, y: (r.minY - b.minY) * z, width: r.width * z, height: r.height * z).insetBy(dx: -3, dy: -3)
         if !tile.contentsAreFlipped() { l.origin.y = tile.bounds.height - l.maxY }
-        l = l.intersection(tile.bounds)
+        return l.intersection(tile.bounds)
+    }
+
+    private func invalidateTiles(_ r: CGRect) {
+        guard !r.isInfinite else { tile.setNeedsDisplay(); return }
+        let l = layerRect(r)
         if !l.isNull, !l.isEmpty { tile.setNeedsDisplay(l) }
+    }
+
+    /// Tile grid rects (layer points) intersecting a document rect.
+    private func tiles(covering r: CGRect) -> [CGRect] {
+        let l = layerRect(r)
+        guard !l.isNull, !l.isEmpty else { return [] }
+        let tw = tile.tileSize.width / max(tile.contentsScale, 1), th = tile.tileSize.height / max(tile.contentsScale, 1)
+        var out: [CGRect] = []
+        for i in Int(l.minX / tw)...Int((l.maxX - 0.001) / tw) {
+            for j in Int(l.minY / th)...Int((l.maxY - 0.001) / th) {
+                out.append(CGRect(x: Double(i) * tw, y: Double(j) * th, width: tw, height: th).intersection(tile.bounds))
+            }
+        }
+        return out
     }
 
     /// Positions the tile layer: its top-left at the document's top-left in view coordinates, scaled while a zoom is pending.
