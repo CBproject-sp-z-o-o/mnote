@@ -68,6 +68,49 @@ private func rotatedPoly(_ corners: [CGPoint], rot: Double, c: CGPoint) -> [CGPo
     #expect(path.count == 2)
 }
 
+private func expectPolygon(_ v: [CGPoint], corners: Int, rot: Double = 0.3, start: Int = 0, _ loc: SourceLocation = #_sourceLocation) {
+    var ring = Array(v[start...] + v[..<start])
+    ring.append(ring[0])
+    let pts = noisy(polyline(rotatedPoly(ring, rot: rot, c: CGPoint(x: 250, y: 250))))
+    guard case .polygon(let s, let path)? = ShapeRecognizer.recognize(pts) else { Issue.record("not a polygon", sourceLocation: loc); return }
+    #expect(path.count + 1 == corners, sourceLocation: loc)
+    let found = [s] + path
+    for c in rotatedPoly(v, rot: rot, c: CGPoint(x: 250, y: 250)) {
+        #expect(found.contains { hypot($0.x - c.x, $0.y - c.y) < 12 }, "corner \(c) missing", sourceLocation: loc)
+    }
+}
+
+@Test func recognizesQuadrilaterals() {
+    let trapezoid = [CGPoint(x: -60, y: -50), CGPoint(x: 60, y: -50), CGPoint(x: 120, y: 50), CGPoint(x: -120, y: 50)]
+    let parallelogram = [CGPoint(x: -60, y: -50), CGPoint(x: 120, y: -50), CGPoint(x: 60, y: 50), CGPoint(x: -120, y: 50)]
+    let rhombus = [CGPoint(x: 0, y: -80), CGPoint(x: 60, y: 0), CGPoint(x: 0, y: 80), CGPoint(x: -60, y: 0)]
+    let irregular = [CGPoint(x: -100, y: -60), CGPoint(x: 90, y: -30), CGPoint(x: 120, y: 70), CGPoint(x: -70, y: 40)]
+    for q in [trapezoid, parallelogram, rhombus, irregular] {
+        for start in [0, 2] { expectPolygon(q, corners: 4, start: start) }
+        expectPolygon(q, corners: 4, rot: 0)
+    }
+}
+
+@Test func recognizesPentagon() {
+    let v = (0..<5).map { CGPoint(x: 90 * cos(Double($0) * 2 * .pi / 5 - .pi / 2), y: 90 * sin(Double($0) * 2 * .pi / 5 - .pi / 2)) }
+    expectPolygon(v, corners: 5)
+}
+
+@Test func rectStaysRectWhenStartedMidEdge() {
+    let corners = [CGPoint(x: 0, y: 40), CGPoint(x: 0, y: 0), CGPoint(x: 150, y: 0), CGPoint(x: 150, y: 90), CGPoint(x: 0, y: 90), CGPoint(x: 0, y: 40)]
+    guard case .rect? = ShapeRecognizer.recognize(noisy(polyline(corners))) else { Issue.record("no rect"); return }
+}
+
+@Test func rejectsBowTieAndClosedScribble() {
+    let bow = polyline([CGPoint(x: 0, y: 0), CGPoint(x: 150, y: 100), CGPoint(x: 150, y: 0), CGPoint(x: 0, y: 100), CGPoint(x: 0, y: 0)])
+    #expect(ShapeRecognizer.recognize(noisy(bow)) == nil)
+    var r = LCG(s: 11)
+    var walk = [CGPoint(x: 200, y: 200)]
+    for _ in 0..<150 { walk.append(CGPoint(x: walk.last!.x + r.next() * 60, y: walk.last!.y + r.next() * 60)) }
+    walk.append(walk[0])
+    #expect(ShapeRecognizer.recognize(walk) == nil)
+}
+
 @Test func recognizesLine() {
     let pts = noisy(polyline([CGPoint(x: 10, y: 10), CGPoint(x: 210, y: 70)], perSide: 80), 1.5)
     guard case .line(let a, let b)? = ShapeRecognizer.recognize(pts) else { Issue.record("no line"); return }

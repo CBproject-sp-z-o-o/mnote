@@ -14,7 +14,7 @@ public enum ShapeRecognizer {
             return recognizeLine(input, pts, len) ?? recognizeArrow(pts, len)
         }
         // Closed: drawn about once (overlap/overshoot allowed), not scribbled over.
-        return fitEllipse(pts, len) ?? fitRect(pts, len) ?? fitTriangle(pts, len)
+        return fitEllipse(pts, len) ?? fitRect(pts, len) ?? fitPolygon(pts, len)
     }
 
     // MARK: Open shapes
@@ -123,15 +123,56 @@ public enum ShapeRecognizer {
         return .rect(TransformedRect(halfExtents: CGSize(width: w / 2, height: h / 2), affine: affine(center: center, angle: angle)))
     }
 
-    private static func fitTriangle(_ pts: [CGPoint], _ len: Double) -> Shape? {
+    /// Closed polygon with 3...5 corners (triangle, any quadrilateral, pentagon). Rects are tried before this.
+    private static func fitPolygon(_ pts: [CGPoint], _ len: Double) -> Shape? {
         let loop = pts + [pts[0]]
         let m = loop.indices.max { dist(loop[$0], loop[0]) < dist(loop[$1], loop[0]) }!
         let eps = 0.05 * len
-        let v = Array(rdp(Array(loop[0...m]), eps: eps).dropLast()) + Array(rdp(Array(loop[m...]), eps: eps).dropLast())
-        guard v.count == 3 else { return nil }
-        let perim = (0..<3).map { dist(v[$0], v[($0 + 1) % 3]) }
-        guard perim.min()! > 0.1 * len, len < 1.4 * perim.reduce(0, +), len > 0.8 * perim.reduce(0, +) else { return nil }
-        return .polygon(start: v[0], path: [v[1], v[2]])
+        var v = Array(rdp(Array(loop[0...m]), eps: eps).dropLast()) + Array(rdp(Array(loop[m...]), eps: eps).dropLast())
+        // The start point is not necessarily a corner: drop vertices that barely turn.
+        func turn(_ i: Int) -> Double {
+            let a = v[(i + v.count - 1) % v.count], b = v[i], c = v[(i + 1) % v.count]
+            let d1 = CGVector(dx: b.x - a.x, dy: b.y - a.y), d2 = CGVector(dx: c.x - b.x, dy: c.y - b.y)
+            return abs(atan2(d1.dx * d2.dy - d1.dy * d2.dx, d1.dx * d2.dx + d1.dy * d2.dy))
+        }
+        while v.count > 3, let i = v.indices.min(by: { turn($0) < turn($1) }), turn(i) < 25 * .pi / 180 { v.remove(at: i) }
+        guard (3...5).contains(v.count) else { return nil }
+        v = refineCorners(v, in: pts)
+        let perim = v.indices.map { dist(v[$0], v[($0 + 1) % v.count]) }
+        let total = perim.reduce(0, +)
+        guard perim.min()! > (v.count == 3 ? 0.1 : 0.06) * len, len < 1.4 * total, len > 0.8 * total else { return nil }
+        // simple polygon only (no bow-ties)
+        let n = v.count
+        for i in 0..<n { for j in min(i + 2, n)..<n where !(i == 0 && j == n - 1) {
+            if segmentsCross(v[i], v[(i + 1) % n], v[j], v[(j + 1) % n]) { return nil }
+        } }
+        return .polygon(start: v[0], path: Array(v.dropFirst()))
+    }
+
+    /// RDP can pick any point of a plateau (e.g. both lower corners of a parallelogram are equally far from the chord).
+    /// Re-pick each corner as the point of the ring between its neighbours that is farthest from their chord.
+    private static func refineCorners(_ v: [CGPoint], in ring: [CGPoint]) -> [CGPoint] {
+        let n = ring.count
+        var idx = v.compactMap { c in ring.firstIndex(of: c) }
+        guard idx.count == v.count else { return v }
+        for _ in 0..<2 {
+            for k in idx.indices {
+                let a = idx[(k + idx.count - 1) % idx.count], c = idx[(k + 1) % idx.count]
+                var i = (a + 1) % n, best = idx[k], dmax = -1.0
+                while i != c {
+                    let d = distToLine(ring[i], ring[a], ring[c])
+                    if d > dmax { dmax = d; best = i }
+                    i = (i + 1) % n
+                }
+                idx[k] = best
+            }
+        }
+        return idx.map { ring[$0] }
+    }
+
+    private static func segmentsCross(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> Bool {
+        func side(_ p: CGPoint, _ q: CGPoint, _ r: CGPoint) -> Double { (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x) }
+        return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0
     }
 
     // MARK: Geometry
