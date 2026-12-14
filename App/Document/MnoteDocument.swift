@@ -59,5 +59,5 @@ final class MnoteDocument: SwiftUI.Document {
     func reader(configuration: sending ReadConfiguration) -> sending Reader { Reader() }
     func writer(configuration: sending WriteConfiguration) -> sending Writer { Writer() }
     @MainActor func apply(snapshot: sending Store, previous: sending Store?) async throws { engine.load(snapshot) }
-    @MainActor func snapshot(contentType: UTType) async throws -> sending Store { store }
+    @MainActor func snapshot(contentType: UTType) async throws -> sending Store { SaveGuard.snapshotTaken(); return store }
 }
