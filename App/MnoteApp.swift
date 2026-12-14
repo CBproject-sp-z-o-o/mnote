@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct MnoteApp: App {
+    init() { SaveGuard.install() }
     var body: some Scene {
         DocumentGroup(editor: { (document: MnoteDocument) in
             EditorWindow(document: document)
