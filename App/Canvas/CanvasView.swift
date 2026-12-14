@@ -12,6 +12,8 @@ final class CanvasView: NSView {
     let tile = TileLayer()
     let source = TileSource()
     let overlayView = OverlayView()
+    /// The brush stroke being drawn (and, after pen-up, until its tiles are redrawn): incremental bitmap layer above the overlay view.
+    let liveLayer = LiveStrokeLayer()
     let sounds = SoundPlayer()
     var externalUndoManager: UndoManager?
 
@@ -58,6 +60,8 @@ final class CanvasView: NSView {
         overlayView.frame = bounds
         overlayView.autoresizingMask = [.width, .height]
         addSubview(overlayView)
+        liveLayer.contentsScale = window?.backingScaleFactor ?? 2
+        layer?.addSublayer(liveLayer)
         registerForDraggedTypes(Self.dropTypes)
         source.onAwaitDone = { [ref = WeakRef(self)] in ref.value?.finishCommit() }
         engine.onRecord = { [ref = WeakRef(self)] in MainActor.assumeIsolated { ref.value?.registerUndo() } }
@@ -96,6 +100,7 @@ final class CanvasView: NSView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         tile.contentsScale = window?.backingScaleFactor ?? 2
+        liveLayer.contentsScale = window?.backingScaleFactor ?? 2
         commitZoom()
     }
 
@@ -189,7 +194,8 @@ final class CanvasView: NSView {
             }
         }
         layoutTile()
-        overlayView.needsDisplay = true
+        syncLiveLayer()
+        overlayView.invalidateOverlay()
         syncEditor()
         if engine.penStyle != lastPenStyle {
             lastPenStyle = engine.penStyle
@@ -220,7 +226,16 @@ final class CanvasView: NSView {
 
     func finishCommit() {
         committing = nil
-        overlayView.needsDisplay = true
+        syncLiveLayer()
+        overlayView.invalidateOverlay()
+    }
+
+    /// Shows the live (or just-finished, not yet tiled) brush stroke on the incremental layer.
+    private func syncLiveLayer() {
+        let c = engine.camera
+        let shown: (key: StrokeKey, stroke: Stroke)?
+        if let k = engine.liveStrokeKey, let s = engine.store.strokes[k] { shown = (k, s) } else { shown = committing.map { ($0.key, $0.stroke) } }
+        liveLayer.show(shown?.stroke, key: shown?.key, offset: c.offset, zoom: c.zoom, size: bounds.size, scale: Double(window?.backingScaleFactor ?? 2))
     }
 
     /// Re-renders all tiles at the current zoom.

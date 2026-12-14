@@ -27,13 +27,19 @@ extension SmoothOptions {
 }
 
 enum Smooth {
-    /// Fills the variable-width outline of a brush stroke.
-    static func drawBrush(_ path: PenPath, _ o: SmoothOptions, in ctx: CGContext) {
-        guard let color = o.strokeColor else { return }
+    /// Fills the variable-width outline of a brush stroke. `from` draws only `path.segments[from...]` (each segment's
+    /// outline only depends on its predecessor's end, so appended segments can be drawn on top of earlier output);
+    /// `opaque` ignores the stroke alpha (the caller applies it as layer opacity). Returns the drawn area (nil if nothing).
+    @discardableResult
+    static func drawBrush(_ path: PenPath, _ o: SmoothOptions, from: Int = 0, opaque: Bool = false, in ctx: CGContext) -> CGRect? {
+        guard let color = o.strokeColor else { return nil }
         let full = CGMutablePath()
         var singlePos = true
         var prev = path.start
-        for seg in path.segments {
+        let from = min(max(from, 0), path.segments.count)
+        if from > 0, let i = path.segments[..<from].lastIndex(where: { $0.end.pos != path.start.pos }) { prev = path.segments[i].end }
+        var area: CGRect?
+        for seg in path.segments[from...] {
             if seg.end.pos == path.start.pos { continue }
             singlePos = false
             let (w0, w1) = (o.pressureCurve.apply(width: o.strokeWidth, pressure: prev.pressure),
@@ -52,16 +58,20 @@ enum Smooth {
                 pts = (0...n).map { cubPoint(prev.pos, c1, c2, end.pos, Double($0) / Double(n)) }
             }
             addVariableWidth(zip(pts, pts.dropFirst()).map { ($0, $1) }, w0, w1, to: full)
+            let b = boundingRect(pts).insetBy(dx: -max(w0, w1) - 2, dy: -max(w0, w1) - 2)
+            area = area.map { $0.union(b) } ?? b
             prev = seg.end
         }
-        ctx.setFillColor(color.cg)
+        ctx.setFillColor(opaque ? color.cg.copy(alpha: 1) ?? color.cg : color.cg)
         ctx.addPath(full)
         ctx.fillPath(using: .winding)
-        if singlePos {
+        if singlePos && from == 0 {
             let r = o.pressureCurve.apply(width: o.strokeWidth, pressure: path.start.pressure) * 0.5
             ctx.addEllipse(in: CGRect(x: path.start.pos.x - r, y: path.start.pos.y - r, width: 2 * r, height: 2 * r))
             ctx.fillPath()
+            return CGRect(x: path.start.pos.x - r, y: path.start.pos.y - r, width: 2 * r, height: 2 * r).insetBy(dx: -2, dy: -2)
         }
+        return area
     }
 
     /// Rnote's penpath::no_subsegments_for_segment_len.

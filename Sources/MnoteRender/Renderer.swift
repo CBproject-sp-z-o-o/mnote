@@ -32,11 +32,39 @@ public enum Renderer {
         }
     }
 
+    /// Alpha of the stroke colour if `stroke` can be drawn incrementally by `drawBrushSegments` (smooth brush strokes).
+    public static func incrementalBrushAlpha(_ stroke: Stroke) -> Double? {
+        guard case .brush(let b) = stroke else { return nil }
+        switch b.style {
+        case .smooth(let o): return o.strokeColor?.a
+        case .rough(let o): return o.strokeColor?.a
+        case .textured: return nil
+        }
+    }
+
+    /// Draws only `path.segments[from...]` of a brush stroke that `incrementalBrushAlpha` accepted, fully opaque (the caller
+    /// applies the alpha), on top of what earlier calls drew. Returns the document-space area touched.
+    @discardableResult
+    public static func drawBrushSegments(_ b: BrushStroke, from: Int, in ctx: CGContext) -> CGRect? {
+        switch b.style {
+        case .smooth(let o): Smooth.drawBrush(b.path, o, from: from, opaque: true, in: ctx)
+        case .rough(let o): Smooth.drawBrush(b.path, smooth(from: o), from: from, opaque: true, in: ctx)
+        case .textured: nil
+        }
+    }
+
+    /// Culling bounds of every stroke in `store`; pass to `drawStrokes` to avoid recomputing them for each tile.
+    public static func strokeBounds(_ store: Store) -> [StrokeKey: CGRect] {
+        var out: [StrokeKey: CGRect] = [:]
+        for key in store.drawOrder { if let s = store.strokes[key] { out[key] = conservativeBounds(s) } }
+        return out
+    }
+
     /// Draws the strokes of `store` in draw order, skipping those that cannot intersect `rect` (document coordinates).
     /// Highlighter-layer strokes are blended with multiply, like Rnote.
-    public static func drawStrokes(_ store: Store, in rect: CGRect, ctx: CGContext) {
+    public static func drawStrokes(_ store: Store, in rect: CGRect, ctx: CGContext, bounds: [StrokeKey: CGRect]? = nil) {
         for key in store.drawOrder {
-            guard let s = store.strokes[key], conservativeBounds(s).intersects(rect) else { continue }
+            guard let s = store.strokes[key], (bounds?[key] ?? conservativeBounds(s)).intersects(rect) else { continue }
             if store.chrono.slots[key.index].value?.layer == .highlighter {
                 ctx.saveGState()
                 ctx.setBlendMode(.multiply)
