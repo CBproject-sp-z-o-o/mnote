@@ -1,5 +1,5 @@
 // mnote — GPL-3.0-or-later.
-import AppKit
+import Foundation
 import CoreSpotlight
 import Observation
 import MnoteEngine

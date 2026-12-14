@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: dev.borovas
   deploymentTarget:
     macOS: "27.0"
+    iOS: "27.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -42,6 +43,70 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
         NSHumanReadableCopyright: "GPL-3.0-or-later. Based on Rnote by The Rnote Authors."
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Rnote Document
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes: [dev.borovas.mnote.rnote]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: dev.borovas.mnote.rnote
+            UTTypeDescription: Rnote Document
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [rnote]
+              public.mime-type: [application/x-rnote]
+  mnote-iPad:
+    type: application
+    platform: iOS
+    # Shares the SwiftUI chrome, document and canvas-shared code of App/ with the macOS app; the UIKit canvas lives in iPad/.
+    sources:
+      - path: App
+        excludes:
+          - Canvas/CanvasView.swift
+          - Canvas/OverlayView.swift
+          - Canvas/CanvasTextEditor.swift
+          - Canvas/CanvasClipboard.swift
+          - Document/SaveGuard.swift
+          - Info.plist
+          - Input
+          - Intents
+          - Resources/Assets.xcassets
+          - UI/TabletTester.swift
+          - UI/Workspace.swift
+      - path: iPad
+    dependencies:
+      - package: MnoteKit
+        product: MnoteKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.borovas.mnote
+        PRODUCT_NAME: mnote
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    info:
+      path: iPad/Info.plist
+      properties:
+        CFBundleDisplayName: mnote
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.productivity
+        NSHumanReadableCopyright: "GPL-3.0-or-later. Based on Rnote by The Rnote Authors."
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Document browser (DocumentGroup), open in place, and the Documents folder visible in Files.
+        UISupportsDocumentBrowser: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
         CFBundleDocumentTypes:
           - CFBundleTypeName: Rnote Document
             CFBundleTypeRole: Editor
@@ -120,5 +185,11 @@ schemes:
     build:
       targets:
         mnote: all
+    test:
+      targets: []
+  mnote-iPad:
+    build:
+      targets:
+        mnote-iPad: all
     test:
       targets: []

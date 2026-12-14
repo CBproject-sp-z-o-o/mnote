@@ -15,6 +15,7 @@ struct DocumentEditorView: View {
     }
 }
 
+#if os(macOS)
 struct CanvasRepresentable: NSViewRepresentable {
     let engine: Engine
     let undoManager: UndoManager?
@@ -29,3 +30,19 @@ struct CanvasRepresentable: NSViewRepresentable {
         v.externalUndoManager = undoManager
     }
 }
+#else
+struct CanvasRepresentable: UIViewRepresentable {
+    let engine: Engine
+    let undoManager: UndoManager?
+
+    func makeUIView(context: Context) -> CanvasView {
+        let v = CanvasView(engine: engine)
+        v.externalUndoManager = undoManager
+        return v
+    }
+
+    func updateUIView(_ v: CanvasView, context: Context) {
+        v.externalUndoManager = undoManager
+    }
+}
+#endif

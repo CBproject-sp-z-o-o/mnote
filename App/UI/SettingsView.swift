@@ -3,18 +3,19 @@ import SwiftUI
 import MnoteCore
 import MnoteEngine
 
-/// The editor window that most recently had focus (Settings acts on it).
-@MainActor enum ActiveEditor { static weak var state: EditorState? }
-
 struct SettingsView: View {
     var body: some View {
         TabView {
             Tab("General", systemImage: "gearshape") { GeneralSettings() }
             Tab("Document", systemImage: "doc") { DocumentDefaultsSettings() }
             Tab("Input", systemImage: "pencil.tip.crop.circle") { InputSettings() }
+            #if os(macOS)
             Tab("Workspaces", systemImage: "folder") { WorkspaceSettings() }
+            #endif
         }
+        #if os(macOS)
         .frame(width: 560, height: 520)
+        #endif
     }
 }
 
@@ -42,8 +43,12 @@ private struct GeneralSettings: View {
                 Toggle("Keep imported content inside page borders", isOn: setPref(\.respectBorders))
             }
             Section("Canvas") {
+                #if os(macOS)
                 Toggle("Show drawing cursor", isOn: $drawingCursor)
                 Toggle("Show scrollbars", isOn: $showScrollbars)
+                #else
+                Toggle("Show brush size under a hovering Pencil", isOn: $drawingCursor)
+                #endif
             }
         }
         .formStyle(.grouped)
@@ -70,6 +75,10 @@ private struct DocumentDefaultsSettings: View {
 
 private struct InputSettings: View {
     @AppStorage("blockPinchZoom") private var blockPinchZoom = false
+    #if os(iOS)
+    /// Off: Apple Pencil draws, fingers scroll and zoom.
+    @AppStorage("drawWithFinger") private var drawWithFinger = false
+    #endif
     @State private var prefs = AppPrefs.shared
 
     private static let titles: [(ShortcutKey, String)] = [
@@ -120,6 +129,9 @@ private struct InputSettings: View {
                     AppPrefs.shared.penConfig.shaper.smoothOptions.pressureCurve = c
                 })) { ForEach(PressureCurve.allCases, id: \.self) { Text($0.label).tag($0) } }
                 Toggle("Block pinch to zoom", isOn: $blockPinchZoom)
+                #if os(iOS)
+                Toggle("Draw with a finger", isOn: $drawWithFinger)
+                #endif
             }
         }
         .formStyle(.grouped)

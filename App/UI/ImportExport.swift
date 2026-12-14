@@ -26,8 +26,10 @@ struct SheetFrame<Content: View>: View {
             .padding()
         }
         .navigationTitle(title)
+        #if os(macOS)
         .frame(width: 420)
         .fixedSize(horizontal: false, vertical: true)
+        #endif
     }
 }
 
@@ -146,12 +148,28 @@ private func pageOrderPicker(_ order: Binding<SplitOrder>) -> some View {
     }
 }
 
+/// macOS: asks where to save. iPadOS: a temporary file that `EditorState.exportedFile` then hands to the move-to-Files sheet.
 private func savePanel(_ name: String, ext: String) -> URL? {
+    #if os(macOS)
     let p = NSSavePanel()
     p.nameFieldStringValue = name
     if let t = UTType(filenameExtension: ext) { p.allowedContentTypes = [t] }
     p.canCreateDirectories = true
     return p.runModal() == .OK ? p.url : nil
+    #else
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir.appendingPathComponent(name)
+    #endif
+}
+
+private extension EditorState {
+    /// Called after an export wrote `url`.
+    func exported(_ url: URL) {
+        #if os(iOS)
+        exportedFile = url
+        #endif
+    }
 }
 
 struct ExportDocumentSheet: View {
@@ -176,6 +194,7 @@ struct ExportDocumentSheet: View {
             do {
                 let data = try await Task.detached { try Exporter.exportDocument(store, title: title, prefs: p) }.value
                 try data.write(to: url, options: .atomic)
+                state.exported(url)
                 dismiss()
             } catch { state.error = "Export failed: \(error.localizedDescription)"; busy = false }
         }
@@ -206,6 +225,7 @@ struct ExportPagesSheet: View {
     }
 
     private func run() {
+        #if os(macOS)
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -227,6 +247,10 @@ struct ExportPagesSheet: View {
                 dismiss()
             } catch { state.error = "Export failed: \(error.localizedDescription)"; busy = false }
         }
+        #else
+        state.error = "Exporting pages as separate files is not available on iPad yet. Export the document instead."
+        dismiss()
+        #endif
     }
 }
 
@@ -253,6 +277,7 @@ struct ExportSelectionSheet: View {
             do {
                 guard let data = try await Task.detached(operation: { try Exporter.exportSelection(store, keys: keys, prefs: p) }).value else { throw IOError.invalid("nothing is selected") }
                 try data.write(to: url, options: .atomic)
+                state.exported(url)
                 dismiss()
             } catch { state.error = "Export failed: \(error.localizedDescription)"; busy = false }
         }

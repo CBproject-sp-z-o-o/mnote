@@ -145,7 +145,12 @@ struct PenInspector: View {
     }
 
     @ViewBuilder private var typewriter: some View {
-        let families = ["serif", "sans-serif", "monospace"] + NSFontManager.shared.availableFontFamilies
+        #if os(macOS)
+        let installed = NSFontManager.shared.availableFontFamilies
+        #else
+        let installed = UIFont.familyNames.sorted()
+        #endif
+        let families = ["serif", "sans-serif", "monospace"] + installed
         let current = engine.config.typewriter.textStyle.fontFamily
         Picker("Font", selection: engine.bind(\.typewriter.textStyle.fontFamily)) {
             if !families.contains(current) { Text(current).tag(current) }

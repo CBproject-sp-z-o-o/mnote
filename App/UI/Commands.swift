@@ -2,25 +2,31 @@
 import SwiftUI
 import MnoteEngine
 
-/// Rnote's shortcut table mapped to macOS (Ctrl → Cmd).
+/// Rnote's shortcut table mapped to macOS (Ctrl → Cmd); on iPadOS the same commands appear in the hardware keyboard's shortcut overlay.
 struct MnoteCommands: Commands {
     @FocusedValue(\.editor) private var ed
 
     var body: some Commands {
+        #if os(macOS)
         CommandGroup(replacing: .appInfo) {
             Button("About mnote") { AboutPanel.show() }
         }
+        #endif
         CommandGroup(replacing: .importExport) {
             Button("Import…") { ed?.importFiles() }.keyboardShortcut("i", modifiers: [.command, .shift]).disabled(ed == nil)
             Menu("Export") {
                 Button("Document…") { ed?.sheet = .exportDocument }.keyboardShortcut("e", modifiers: [.command, .shift])
+                #if os(macOS)
                 Button("Pages…") { ed?.sheet = .exportPages }
+                #endif
                 Button("Selection…") { ed?.sheet = .exportSelection }.disabled(ed?.engine.selection.isEmpty ?? true)
             }.disabled(ed == nil)
         }
+        #if os(macOS)
         CommandGroup(replacing: .printItem) {
             Button("Print…") { ed?.printDocument() }.keyboardShortcut("p").disabled(ed == nil)
         }
+        #endif
         CommandGroup(after: .textEditing) {
             Button("Find…") { NotificationCenter.default.post(name: .mnoteFind, object: ed?.document) }.keyboardShortcut("f").disabled(ed == nil)
         }
@@ -57,6 +63,7 @@ struct MnoteCommands: Commands {
     }
 }
 
+#if os(macOS)
 enum AboutPanel {
     @MainActor static func show() {
         let credits = """
@@ -75,3 +82,4 @@ enum AboutPanel {
         NSApp.orderFrontStandardAboutPanel(options: [.credits: text])
     }
 }
+#endif

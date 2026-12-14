@@ -1,5 +1,5 @@
 // mnote — GPL-3.0-or-later.
-// Shared between the macOS canvas and a future iPadOS one: only QuartzCore / CoreGraphics / MnoteRender, no AppKit/UIKit.
+// Shared between the macOS and iPadOS canvases: only QuartzCore / CoreGraphics / MnoteRender, no AppKit/UIKit.
 import CoreGraphics
 import QuartzCore
 import MnoteCore

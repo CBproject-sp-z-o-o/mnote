@@ -1,6 +1,8 @@
 // mnote — GPL-3.0-or-later.
 import SwiftUI
+#if os(macOS)
 import PDFKit
+#endif
 import UniformTypeIdentifiers
 import MnoteCore
 import MnoteEngine
@@ -9,6 +11,8 @@ import MnoteIO
 extension Notification.Name {
     /// Posted by Edit ▸ Find; the search feature listens for it.
     static let mnoteFind = Notification.Name("mnote.find")
+    /// Posted by the iPad canvas when a Pencil action asks for the palette; the editor opens the inspector.
+    static let mnoteShowInspector = Notification.Name("mnote.showInspector")
 }
 
 extension FocusedValues {
@@ -56,6 +60,9 @@ final class EditorState {
     var confirmClear = false
     var pendingXopp: URL?
     var error: String?
+    /// iPadOS: presents the file importer / the move-to-Files sheet (there are no open and save panels).
+    var showImporter = false
+    var exportedFile: URL?
     @ObservationIgnored private var restore: (NavigationSplitViewVisibility, Bool)?
     @ObservationIgnored var configured = false
 
@@ -101,12 +108,18 @@ final class EditorState {
 
     static let xoppType = UTType(filenameExtension: "xopp") ?? .data
 
+    static let importTypes: [UTType] = [.pdf, .image, .svg, xoppType]
+
     func importFiles() {
+        #if os(macOS)
         let p = NSOpenPanel()
-        p.allowedContentTypes = [.pdf, .image, .svg, Self.xoppType]
+        p.allowedContentTypes = Self.importTypes
         p.allowsMultipleSelection = true
         guard p.runModal() == .OK else { return }
         p.urls.forEach(importFile)
+        #else
+        showImporter = true
+        #endif
     }
 
     func importFile(_ url: URL) {
@@ -124,6 +137,27 @@ final class EditorState {
         }
     }
 
+    #if os(iOS)
+    /// File-importer result: copies the picked files out of their security scope, then imports the copies.
+    func importPicked(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let e): error = e.localizedDescription
+        case .success(let urls):
+            for url in urls {
+                guard url.startAccessingSecurityScopedResource() else { continue }
+                defer { url.stopAccessingSecurityScopedResource() }
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                let copy = dir.appendingPathComponent(url.lastPathComponent)
+                do {
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try FileManager.default.copyItem(at: url, to: copy)
+                    importFile(copy)
+                } catch { self.error = "Could not import \(url.lastPathComponent): \(error.localizedDescription)" }
+            }
+        }
+    }
+    #endif
+
     func replaceWithXopp() {
         guard let url = pendingXopp else { return }
         pendingXopp = nil
@@ -134,6 +168,7 @@ final class EditorState {
 
     // MARK: Print
 
+    #if os(macOS)
     func printDocument() {
         let store = engine.store
         let title = "mnote"
@@ -151,7 +186,11 @@ final class EditorState {
             } catch { self.error = "Printing failed: \(error.localizedDescription)" }
         }
     }
+    #endif
 }
+
+/// The editor that most recently had focus (Settings acts on it).
+@MainActor enum ActiveEditor { static weak var state: EditorState? }
 
 extension Engine {
     /// Rnote's document shadow width; the canvas keeps this margin around the page.

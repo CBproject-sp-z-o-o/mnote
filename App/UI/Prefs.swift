@@ -5,8 +5,14 @@ import MnoteEngine
 
 extension RGBA {
     init(_ color: Color) {
+        #if os(macOS)
         let c = NSColor(color).usingColorSpace(.sRGB) ?? .black
         self.init(r: c.redComponent, g: c.greenComponent, b: c.blueComponent, a: c.alphaComponent)
+        #else
+        var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(1))
+        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        self.init(r: r, g: g, b: b, a: a)
+        #endif
     }
     var color: Color { Color(.sRGB, red: r, green: g, blue: b, opacity: a) }
 }
