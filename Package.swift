@@ -1,10 +1,10 @@
 // swift-tools-version: 6.2
-// mnote — a native macOS port of Rnote. GPL-3.0-or-later.
+// mnote — a native macOS/iPadOS port of Rnote. GPL-3.0-or-later.
 import PackageDescription
 
 let package = Package(
     name: "MnoteKit",
-    platforms: [.macOS("27.0")],
+    platforms: [.macOS("27.0"), .iOS("27.0")],
     products: [
         .library(name: "MnoteKit", targets: ["MnoteCore", "MnoteEngine", "MnoteRender", "MnoteIO"]),
         .executable(name: "mnote-cli", targets: ["mnote-cli"]),

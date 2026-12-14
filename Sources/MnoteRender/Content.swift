@@ -1,6 +1,10 @@
 // mnote — GPL-3.0-or-later.
 // Text, bitmap and vector-image drawing. All assume a y-down CTM (see Renderer.swift).
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 import CoreGraphics
 import CoreText
 import Foundation
@@ -59,24 +63,33 @@ enum Content {
         ctx.restoreGState()
     }
 
-    // MARK: Vector image (CoreSVG via NSImage)
+    // MARK: Vector image (CoreSVG via NSImage / UIImage)
 
+    #if canImport(AppKit)
     private static let svgs = Mutex<[String: NSImage]>([:])
+    #else
+    private static let svgs = Mutex<[String: UIImage]>([:])
+    #endif
 
     static func drawVector(_ v: VectorImage, in ctx: CGContext) {
-        // NSImage is not safe for concurrent drawing, so drawing happens under the cache lock.
+        // The image classes are not safe for concurrent drawing, so drawing happens under the cache lock.
         svgs.withLock { cache in
             var image = cache[v.svgData]
             if image == nil {
+                #if canImport(AppKit)
                 image = NSImage(data: Data(v.svgData.utf8))
+                #else
+                image = UIImage(data: Data(v.svgData.utf8))
+                #endif
                 if cache.count >= 32 { cache.removeAll() }
                 cache[v.svgData] = image
             }
             guard let image else { return }
             ctx.saveGState()
             ctx.concatenate(v.rectangle.affine)
-            // The SVG rep ignores a flipped graphics context, so flip the CTM and draw in an unflipped one.
             let r = v.rectangle.localRect
+            #if canImport(AppKit)
+            // The SVG rep ignores a flipped graphics context, so flip the CTM and draw in an unflipped one.
             ctx.translateBy(x: r.minX, y: r.maxY)
             ctx.scaleBy(x: 1, y: -1)
             let gc = NSGraphicsContext(cgContext: ctx, flipped: false)
@@ -84,6 +97,12 @@ enum Content {
             NSGraphicsContext.current = gc
             image.draw(in: CGRect(x: 0, y: 0, width: r.width, height: r.height), from: .zero, operation: .sourceOver, fraction: 1)
             NSGraphicsContext.restoreGraphicsState()
+            #else
+            // UIKit's drawing space is y-down, like the document CTM.
+            UIGraphicsPushContext(ctx)
+            image.draw(in: r)
+            UIGraphicsPopContext()
+            #endif
             ctx.restoreGState()
         }
     }

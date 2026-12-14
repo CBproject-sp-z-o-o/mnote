@@ -1,6 +1,14 @@
 // mnote — GPL-3.0-or-later.
 // FROZEN SEAM shared by geometry (bounds), rendering and the typewriter.
+#if canImport(AppKit)
 import AppKit
+typealias PlatformFont = NSFont
+typealias PlatformFontDescriptor = NSFontDescriptor
+#else
+import UIKit
+typealias PlatformFont = UIFont
+typealias PlatformFontDescriptor = UIFontDescriptor
+#endif
 import CoreText
 import Foundation
 
@@ -58,28 +66,41 @@ extension TextStroke {
         return CGSize(width: maxW ?? (text.isEmpty ? 0 : ceil(sz.width)), height: ceil(sz.height))
     }
 
-    static func font(family: String, size: Double, weight: UInt16, italic: Bool) -> NSFont {
+    static func font(family: String, size: Double, weight: UInt16, italic: Bool) -> PlatformFont {
         let w = nsWeight(weight)
-        let sys = NSFont.systemFont(ofSize: size, weight: w)
-        var f: NSFont
+        let sys = PlatformFont.systemFont(ofSize: size, weight: w)
+        var f: PlatformFont
         switch family.lowercased() {
-        case "serif": f = sys.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? sys
-        case "monospace": f = NSFont.monospacedSystemFont(ofSize: size, weight: w)
+        case "serif": f = sys.fontDescriptor.withDesign(.serif).flatMap { PlatformFont(descriptor: $0, size: size) } ?? sys
+        case "monospace": f = PlatformFont.monospacedSystemFont(ofSize: size, weight: w)
         case "sans-serif", "sans", "system-ui", "": f = sys
         default:
-            let d = NSFontDescriptor(fontAttributes: [.family: family, .traits: [NSFontDescriptor.TraitKey.weight: w]])
-            f = NSFont(descriptor: d, size: size) ?? sys
+            let d = PlatformFontDescriptor(fontAttributes: [.family: family, .traits: [PlatformFontDescriptor.TraitKey.weight: w]])
+            #if canImport(AppKit)
+            f = PlatformFont(descriptor: d, size: size) ?? sys
+            #else
+            f = PlatformFont(descriptor: d, size: size)
+            #endif
         }
-        if italic, let fi = NSFont(descriptor: f.fontDescriptor.withSymbolicTraits(f.fontDescriptor.symbolicTraits.union(.italic)), size: size) { f = fi }
+        if italic, let fi = italicVariant(f, size: size) { f = fi }
         return f
     }
 
-    /// CSS weight 100...900 to NSFont.Weight.
-    private static func nsWeight(_ w: UInt16) -> NSFont.Weight {
+    private static func italicVariant(_ f: PlatformFont, size: Double) -> PlatformFont? {
+        let d = f.fontDescriptor
+        #if canImport(AppKit)
+        return PlatformFont(descriptor: d.withSymbolicTraits(d.symbolicTraits.union(.italic)), size: size)
+        #else
+        return d.withSymbolicTraits(d.symbolicTraits.union(.traitItalic)).map { PlatformFont(descriptor: $0, size: size) }
+        #endif
+    }
+
+    /// CSS weight 100...900 to PlatformFont.Weight.
+    private static func nsWeight(_ w: UInt16) -> PlatformFont.Weight {
         let table: [(Double, Double)] = [(100, -0.8), (200, -0.6), (300, -0.4), (400, 0), (500, 0.23), (600, 0.3), (700, 0.4), (800, 0.56), (900, 0.62)]
         let x = min(900, max(100, Double(w)))
         for (lo, hi) in zip(table, table.dropFirst()) where x <= hi.0 {
-            return NSFont.Weight(lo.1 + (hi.1 - lo.1) * (x - lo.0) / (hi.0 - lo.0))
+            return PlatformFont.Weight(lo.1 + (hi.1 - lo.1) * (x - lo.0) / (hi.0 - lo.0))
         }
         return .black
     }
