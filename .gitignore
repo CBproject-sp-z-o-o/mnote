@@ -8,3 +8,7 @@ DerivedData/
 /.swiftpm/
 /.claude/
 /dist/
+/build-mac/
+/build-ios/
+/build-mac/
+/build-ios/

@@ -41,3 +41,12 @@ jobs:
         run: |
           xcodebuild -project mnote.xcodeproj -scheme mnote -configuration Debug \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+
+      - name: Build iPad app (Simulator)
+        run: |
+          xcodebuild -project mnote.xcodeproj -scheme mnote-iPad -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-ios CODE_SIGNING_ALLOWED=NO build
+
+      - name: Build libraries for iOS
+        run: xcodebuild -scheme MnoteKit -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
