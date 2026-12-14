@@ -12,6 +12,27 @@ final class OverlayView: NSView {
     override func viewDidMoveToWindow() { NotificationCenter.default.addObserver(self, selector: #selector(highlightsChanged), name: .mnoteHighlightsChanged, object: nil) }
     @objc private func highlightsChanged(_ n: Notification) { needsDisplay = true }
 
+    private var lastInvalid = CGRect.null
+    private var lastCamera: (offset: CGPoint, zoom: Double, size: CGSize)?
+
+    /// Marks only what changed (previous and current extent of the tool UI, in view coordinates) as needing display.
+    func invalidateOverlay() {
+        guard let canvas else { return }
+        let engine = canvas.engine, c = engine.camera
+        var r = engine.overlayExtent() ?? .null
+        for h in engine.findHighlights.rects { r = r.union(h) }
+        if let k = canvas.committing, k.key != canvas.liveLayer.strokeKey { r = r.union(k.stroke.bounds) }
+        let view = r.isNull ? CGRect.null
+            : CGRect(x: r.minX * c.zoom - c.offset.x, y: r.minY * c.zoom - c.offset.y, width: r.width * c.zoom, height: r.height * c.zoom).insetBy(dx: -10, dy: -10)
+        let cam = (offset: c.offset, zoom: c.zoom, size: bounds.size)
+        let moved = lastCamera.map { $0.offset != cam.offset || $0.zoom != cam.zoom || $0.size != cam.size } ?? true
+        lastCamera = cam
+        defer { lastInvalid = view }
+        if moved { needsDisplay = true; return }
+        let dirty = lastInvalid.union(view)
+        if !dirty.isNull { setNeedsDisplay(dirty) }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let canvas, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let engine = canvas.engine
@@ -22,8 +43,9 @@ final class OverlayView: NSView {
         ctx.translateBy(x: -cam.offset.x, y: -cam.offset.y)
         ctx.scaleBy(x: z, y: z)
         let px = 1 / z
-        if let k = engine.liveStrokeKey, let live = engine.store.strokes[k] { Renderer.draw(live, in: ctx) }
-        if let c = canvas.committing { Renderer.draw(c.stroke, in: ctx) }
+        // The live stroke is on `canvas.liveLayer`; a finished one still waiting for its tiles only needs drawing here
+        // when a new stroke has already taken that layer over.
+        if let c = canvas.committing, c.key != canvas.liveLayer.strokeKey { Renderer.draw(c.stroke, in: ctx) }
         for s in o.strokes { Renderer.draw(s, in: ctx) }
         let find = engine.findHighlights
         for (i, r) in find.rects.enumerated() {

@@ -22,6 +22,8 @@ final class TileSource: NSObject, CALayerDelegate, Sendable {
         var store = Store(); var zoom = 1.0; var generation = 0
         /// Tile rects (layer points) that must be redrawn from `awaitGeneration` on before `onAwaitDone` fires.
         var awaiting: [CGRect] = []; var awaitGeneration = 0
+        /// Culling bounds of `store`'s strokes, computed lazily once per generation (not once per tile).
+        var bounds: [StrokeKey: CGRect]?
     }
     private let state = Mutex(State())
     /// Called on the main actor once all awaited tiles have drawn the new content.
@@ -29,7 +31,7 @@ final class TileSource: NSObject, CALayerDelegate, Sendable {
 
     func update(store: Store? = nil, zoom: Double? = nil) {
         state.withLock {
-            if let store { $0.store = store; $0.generation += 1 }
+            if let store { $0.store = store; $0.generation += 1; $0.bounds = nil }
             if let zoom { $0.zoom = zoom; $0.awaiting = [] } // zoom change redraws everything; stop waiting
         }
     }
@@ -40,7 +42,12 @@ final class TileSource: NSObject, CALayerDelegate, Sendable {
     }
 
     func draw(_ layer: CALayer, in ctx: CGContext) {
-        let s = state.withLock { $0 }
+        var s = state.withLock { $0 }
+        if s.bounds == nil {
+            let computed = Renderer.strokeBounds(s.store) // outside the lock: tiles draw concurrently
+            s.bounds = computed
+            state.withLock { if $0.generation == s.generation { $0.bounds = computed } }
+        }
         let tileRect = ctx.boundingBoxOfClipPath
         defer { tileDrawn(tileRect, generation: s.generation) }
         let doc = s.store.document
@@ -54,7 +61,7 @@ final class TileSource: NSObject, CALayerDelegate, Sendable {
         ctx.translateBy(x: -doc.x, y: -doc.y)
         let rect = ctx.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1)
         Renderer.drawBackground(doc, in: rect, ctx: ctx)
-        Renderer.drawStrokes(s.store, in: rect, ctx: ctx)
+        Renderer.drawStrokes(s.store, in: rect, ctx: ctx, bounds: s.bounds)
         Renderer.drawPageBorders(doc, in: rect, ctx: ctx, zoom: s.zoom)
         if doc.config.format.showOriginIndicator {
             Renderer.drawOriginIndicator(ctx: ctx, zoom: s.zoom)

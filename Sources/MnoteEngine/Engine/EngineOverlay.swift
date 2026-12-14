@@ -30,6 +30,9 @@ extension Engine {
         return o
     }
 
+    /// Union of the areas `overlay` draws into, in document coordinates (for invalidating the canvas overlay).
+    public func overlayExtent() -> CGRect? { overlayBounds() }
+
     /// Union of the areas `overlay` draws into (for invalidation).
     func overlayBounds() -> CGRect? {
         let o = overlay
