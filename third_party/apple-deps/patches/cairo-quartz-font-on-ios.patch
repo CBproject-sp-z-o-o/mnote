@@ -1,0 +1,175 @@
+diff --git a/meson.build b/meson.build
+index 600cdf9..ce33517 100644
+--- a/meson.build
++++ b/meson.build
+@@ -467,7 +467,20 @@ if feature_conf.get('CAIRO_HAS_XCB_SURFACE', 0) == 1
+   endif
+ endif
+ 
+-if host_machine.system() == 'darwin' and not get_option('quartz').disabled()
++# mnote: on iOS build only the Quartz (CoreText) font backend. The Quartz surfaces
++# need macOS-only and private CoreGraphics API, and rendering goes to image/PDF/SVG.
++apple_ios = host_machine.system() == 'darwin' and host_machine.subsystem().startswith('ios')
++
++if apple_ios and not get_option('quartz').disabled()
++  quartz_deps = dependency('appleframeworks', modules : ['CoreFoundation', 'CoreGraphics', 'CoreText'], required: true)
++  deps += [quartz_deps]
++  built_features += [{
++    'name': 'cairo-quartz-font',
++    'description': 'Quartz font backend',
++    'deps': quartz_deps,
++  }]
++  feature_conf.set('CAIRO_HAS_QUARTZ_FONT', 1)
++elif host_machine.system() == 'darwin' and not get_option('quartz').disabled()
+   quartz_deps = dependency('appleframeworks', modules : ['CoreFoundation', 'ApplicationServices'], required: get_option('quartz'))
+ 
+   if quartz_deps.found()
+diff --git a/src/cairo-quartz-font.c b/src/cairo-quartz-font.c
+index b1a6fd7..a5492fc 100644
+--- a/src/cairo-quartz-font.c
++++ b/src/cairo-quartz-font.c
+@@ -36,7 +36,11 @@
+ 
+ #include "cairoint.h"
+ 
++/* mnote: no private symbol lookups and no ATS on iOS. */
++#include <TargetConditionals.h>
++#if !TARGET_OS_IPHONE
+ #include <dlfcn.h>
++#endif
+ 
+ #include "cairo-image-surface-private.h"
+ #include "cairo-quartz.h"
+@@ -63,11 +67,13 @@
+  * Since: 1.6
+  **/
+ 
++#if !TARGET_OS_IPHONE
+ /* These are private functions */
+ static bool (*CGContextGetAllowsFontSmoothingPtr) (CGContextRef) = NULL;
+ static ATSFontRef (*FMGetATSFontRefFromFontPtr) (FMFont iFont) = NULL;
+ 
+ static cairo_bool_t _cairo_quartz_font_symbol_lookup_done = FALSE;
++#endif
+ /* Cairo's transformations assume a unit-scaled font. */
+ static const CGFloat font_scale = 1.0;
+ 
+@@ -83,6 +89,7 @@ static const CGFloat font_scale = 1.0;
+ #define FONT_COLOR_GLYPHS kCTFontTraitColorGlyphs
+ #endif
+ 
++#if !TARGET_OS_IPHONE
+ static void
+ quartz_font_ensure_symbols(void)
+ {
+@@ -96,6 +103,7 @@ quartz_font_ensure_symbols(void)
+ 
+     _cairo_quartz_font_symbol_lookup_done = TRUE;
+ }
++#endif
+ 
+ typedef struct _cairo_quartz_font_face cairo_quartz_font_face_t;
+ typedef struct _cairo_quartz_scaled_font cairo_quartz_scaled_font_t;
+@@ -424,12 +432,12 @@ _cairo_quartz_init_glyph_metrics (cairo_quartz_scaled_font_t *font,
+     extents.y_bearing = - ymax;
+     extents.width = xmax - xmin;
+     extents.height = ymax - ymin;
+-/* At the necessary 1.0pt ctFont size some glyphs get a reduced
+- * advance that causes overlaps when scaled up. We can avoid that by
+- * using the width instead if it's wider. Since cairo doesn't support
+- * vertical font layout we don't do the same for y_advance.
++/* mnote: this was MAX(extents.width, advance.width). The PDF backend places glyphs
++ * with x_advance while the embedded font keeps the real advances, so any glyph
++ * wider than its advance (joined Arabic, combining marks) moved the text after it.
++ * Cairo doesn't support vertical font layout, so y_advance is left alone.
+  */
+-    extents.x_advance = MAX(extents.width, advance.width);
++    extents.x_advance = advance.width;
+     extents.y_advance = advance.height;
+ 
+ #ifdef DEBUG
+@@ -782,10 +790,14 @@ _cairo_quartz_scaled_font_get_ct_font (cairo_scaled_font_t *abstract_font)
+ 	case CAIRO_ANTIALIAS_BEST:
+ 	    CGContextSetShouldAntialias (cgContext, TRUE);
+ 	    CGContextSetShouldSmoothFonts (cgContext, TRUE);
++#if TARGET_OS_IPHONE
++	    CGContextSetAllowsFontSmoothing (cgContext, TRUE);
++#else
+ 	    quartz_font_ensure_symbols ();
+ 	    if (CGContextGetAllowsFontSmoothingPtr &&
+ 		!CGContextGetAllowsFontSmoothingPtr (cgContext))
+ 		CGContextSetAllowsFontSmoothing (cgContext, TRUE);
++#endif
+ 	    break;
+ 	case CAIRO_ANTIALIAS_NONE:
+ 	    CGContextSetShouldAntialias (cgContext, FALSE);
+@@ -803,6 +815,7 @@ _cairo_quartz_scaled_font_get_ct_font (cairo_scaled_font_t *abstract_font)
+ 	}
+ 
+ }
++#if !TARGET_OS_IPHONE
+ /*
+  * compat with old ATSUI backend
+  */
+@@ -849,3 +862,4 @@ cairo_atsui_font_face_create_for_atsu_font_id (ATSUFontID font_id)
+ {
+     return cairo_quartz_font_face_create_for_atsu_font_id (font_id);
+ }
++#endif
+diff --git a/src/cairo-quartz-private.h b/src/cairo-quartz-private.h
+index bdfdf8c..eab8941 100644
+--- a/src/cairo-quartz-private.h
++++ b/src/cairo-quartz-private.h
+@@ -113,6 +113,14 @@ _cairo_quartz_set_antialiasing (CGContextRef context, cairo_antialias_t antialia
+ cairo_status_t _cairo_quartz_surface_to_png (cairo_surface_t *abstract_surface, const char *dest);
+ cairo_private void _cairo_quartz_image_to_png (CGImageRef, const char *dest);
+ 
++#elif CAIRO_HAS_QUARTZ_FONT /* mnote: iOS, font backend without the surfaces */
++
++#include <CoreText/CoreText.h>
++#include "cairo-quartz.h"
++
++cairo_private void
++_cairo_quartz_set_antialiasing (CGContextRef context, cairo_antialias_t antialias);
++
+ #else
+ 
+ # error Cairo was not compiled with support for the quartz backend
+diff --git a/src/cairo-quartz.h b/src/cairo-quartz.h
+index 9e11e87..4fd4fde 100644
+--- a/src/cairo-quartz.h
++++ b/src/cairo-quartz.h
+@@ -73,6 +73,17 @@ cairo_quartz_font_face_create_for_atsu_font_id (ATSUFontID font_id);
+ 
+ CAIRO_END_DECLS
+ 
++#elif CAIRO_HAS_QUARTZ_FONT /* mnote: iOS, font backend without the surfaces */
++
++#include <CoreGraphics/CoreGraphics.h>
++
++CAIRO_BEGIN_DECLS
++
++cairo_public cairo_font_face_t *
++cairo_quartz_font_face_create_for_cgfont (CGFontRef font);
++
++CAIRO_END_DECLS
++
+ #else
+ 
+ # error Cairo was not compiled with support for the quartz backend
+diff --git a/src/meson.build b/src/meson.build
+index 7e71299..958d162 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -233,6 +233,11 @@ foreach feature: built_features
+   cairo_headers += cairo_feature_headers.get(source_key, [])
+ endforeach
+ 
++# mnote: iOS has the Quartz font backend without the surfaces, which normally own this header.
++if apple_ios and not get_option('quartz').disabled()
++  cairo_headers += ['cairo-quartz.h']
++endif
++
+ incsrc = include_directories('.')
+ 
+ cairo_static_args = []

@@ -1,0 +1,63 @@
+# Pinned sources. `sum` says where the sha256 was confirmed. Listed in build order of download.
+[libffi]
+version = "3.8.3"
+url = "https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz"
+sha256 = "ec4eced49619165c5a18a66b00a0a501250e74eb1b0e7b6547c8beabf95a98e2"
+sum = "GitHub release asset digest"
+
+[pcre2]
+version = "10.50"
+url = "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2"
+sha256 = "7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d"
+sum = "GitHub release asset digest"
+
+[proxy-libintl]
+version = "0.5"
+url = "https://github.com/frida/proxy-libintl/archive/refs/tags/0.5.tar.gz"
+file = "proxy-libintl-0.5.tar.gz"
+sha256 = "f7a1cbd7579baaf575c66f9d99fb6295e9b0684a28b095967cfda17857595303"
+sum = "source_hash in glib 2.90.3 subprojects/proxy-libintl.wrap (the project itself publishes none)"
+
+[glib]
+version = "2.90.3"
+url = "https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz"
+sha256 = "03210c169b2e5f122fd7e12070c7423f4fbf9139cecdeb9c6a11ef4d46773574"
+sum = "download.gnome.org glib-2.90.3.sha256sum"
+
+[libpng]
+version = "1.6.59"
+url = "https://download.sourceforge.net/libpng/libpng-1.6.59.tar.xz"
+sha256 = "d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389"
+sum = "libpng.org download page"
+
+[pixman]
+version = "0.46.4"
+url = "https://cairographics.org/releases/pixman-0.46.4.tar.gz"
+sha256 = "d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c"
+sum = "upstream publishes sha512 only; the archive matched it and this sha256 was computed from that archive"
+
+[cairo]
+version = "1.18.6"
+url = "https://cairographics.org/releases/cairo-1.18.6.tar.xz"
+sha256 = "1c767308174337a74694da0f3ec069c271452163a1ef4540964c50c301f157d4"
+sum = "cairographics.org cairo-1.18.6.tar.xz.sha256sum"
+patch = "cairo-quartz-font-on-ios.patch"
+
+[fribidi]
+version = "1.0.18"
+url = "https://github.com/fribidi/fribidi/releases/download/v1.0.18/fribidi-1.0.18.tar.xz"
+sha256 = "1de5e8073d035388b71d0b2d452b1da1f8caeea8a7702997b401fe1b6250727f"
+sum = "GitHub release asset digest"
+
+[harfbuzz]
+version = "15.2.0"
+url = "https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz"
+sha256 = "e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb"
+sum = "GitHub release asset digest"
+
+[pango]
+version = "1.58.3"
+url = "https://download.gnome.org/sources/pango/1.58/pango-1.58.3.tar.xz"
+sha256 = "bab2411e28bfa926997be9846761ca67f6eb333f57d3bd6ef27fc576f9a38aac"
+sum = "download.gnome.org pango-1.58.3.sha256sum"
+patch = "pango-coretext-on-ios.patch"
