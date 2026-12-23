@@ -315,12 +315,11 @@ impl BrushStroke {
     }
 
     /// One image of the last segments, drawn in the given chunks. Looks like the images that
-    /// [Self::gen_image_for_last_segments] returned for each chunk, composited over each other
-    /// (multiplied for highlighter strokes).
+    /// [Self::gen_image_for_last_segments] returned for each chunk, composited over each other.
+    /// Highlighter strokes are no different: the host multiplies a stroke as a whole.
     pub(crate) fn gen_image_for_segment_chunks(
         &self,
         chunks: &[usize],
-        multiply: bool,
         image_scale: f64,
     ) -> anyhow::Result<Image> {
         let segments = &self.path.segments;
@@ -358,9 +357,6 @@ impl BrushStroke {
 
         Image::gen_with_cairo(
             |cairo_cx| {
-                if multiply {
-                    cairo_cx.set_operator(cairo::Operator::Multiply);
-                }
                 for (path, style) in &parts {
                     let mut piet_cx = piet_cairo::CairoRenderContext::new(cairo_cx);
                     match style {

@@ -203,6 +203,7 @@ impl StrokeStore {
                                         brushstroke.path.start,
                                         first_split.to_vec(),
                                     ));
+                                    self.key_tree.update_with_key(key, brushstroke.bounds());
                                 } else {
                                     trash_current_stroke = true;
                                 }

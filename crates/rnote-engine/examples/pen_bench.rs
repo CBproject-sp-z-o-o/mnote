@@ -114,6 +114,7 @@ fn main() {
         .nth(1)
         .and_then(|a| a.parse().ok())
         .unwrap_or(10_000);
+    rnote_engine::prewarm();
 
     for style in [BrushStyle::Solid, BrushStyle::Marker, BrushStyle::Textured] {
         let (mut engine, mut rx, _config) = engine_with_strokes(n, style);

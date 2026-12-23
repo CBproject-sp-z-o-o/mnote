@@ -45,3 +45,16 @@ pub use widgetflags::WidgetFlags;
 
 // Renames
 extern crate parry2d_f64 as p2d;
+
+/// Load the fonts before they are needed. Call once at startup, on the thread that drives the engine.
+///
+/// The font map is loaded lazily per thread, which otherwise costs tens of milliseconds at the first
+/// stroke. This loads it on the calling thread and, once per process, on every rayon worker.
+pub fn prewarm() {
+    static WORKERS: std::sync::Once = std::sync::Once::new();
+
+    drop(piet_cairo::CairoText::new());
+    WORKERS.call_once(|| {
+        rayon::broadcast(|_| drop(piet_cairo::CairoText::new()));
+    });
+}

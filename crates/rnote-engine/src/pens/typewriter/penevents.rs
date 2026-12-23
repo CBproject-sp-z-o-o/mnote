@@ -348,6 +348,7 @@ impl Typewriter {
                                 .typewriter_config
                                 .set_text_width(new_text_width);
                             textstroke.text_style.set_max_width(Some(new_text_width));
+                            engine_view.store.update_geometry_for_stroke(*stroke_key);
                             engine_view.store.regenerate_rendering_for_stroke(
                                 *stroke_key,
                                 engine_view.camera.viewport(),
