@@ -20,6 +20,7 @@ settings:
 packages:
   MnoteEngine: {path: Packages/MnoteEngine}
   MnoteCore: {path: Packages/MnoteCore}
+  MnoteCanvas: {path: Packages/MnoteCanvas}
 targets:
   mnote:
     type: application
@@ -30,6 +31,7 @@ targets:
     dependencies:
       - package: MnoteEngine
       - package: MnoteCore
+      - package: MnoteCanvas
     entitlements:
       path: Resources/mnote.entitlements
       properties:

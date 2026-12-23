@@ -22,7 +22,10 @@ private final class FakeEngine: DocumentEngine {
             documentBounds: DocRect(x: 0, y: 0, width: 1, height: 1), formatWidth: 1,
             formatHeight: 1)
     }
-    func currentState() throws -> UiState { Self.state(seq: 0, content: content.value) }
+    func currentState() throws -> UiState {
+        Self.state(seq: content.value, content: content.value)
+    }
+    func flushedState() async throws -> UiState { try currentState() }
     func saveBytes(fileName: String) async throws -> SaveResult {
         SaveResult(data: Data([UInt8(content.value)]), contentRevision: content.value)
     }
@@ -31,7 +34,6 @@ private final class FakeEngine: DocumentEngine {
     func undo() -> UInt64 { 1 }
     func redo() -> UInt64 { 1 }
     func setPenStyle(_ style: PenStyle) -> UInt64 { 5 }
-    func thumbnailPNG() async -> Data? { nil }
 }
 
 @MainActor private func session(_ engine: FakeEngine, _ store: DraftStore) -> DocumentSession {

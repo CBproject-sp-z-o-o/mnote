@@ -30,6 +30,8 @@ public final class DocumentSession {
 
     /// Called on every growth of `contentRevision`.
     @ObservationIgnored public var onContentChange: (() -> Void)?
+    /// The canvas: a newer frame can be acquired.
+    @ObservationIgnored public var onFrameReady: (() -> Void)?
     /// The engine was replaced, so views holding it must be rebuilt.
     public private(set) var generation = 0
 
@@ -90,7 +92,7 @@ public final class DocumentSession {
 
     func handle(_ event: EngineEvent) async {
         switch event {
-        case .frameReady: break
+        case .frameReady: onFrameReady?()
         case .stateChanged(_, let new): apply(new)
         case .error(let message): errorMessage = message
         case .poisoned(let message): await recover(message)
@@ -215,9 +217,10 @@ public final class DocumentSession {
 
     /// For quit, resign-active and background: returns after the draft is on disk.
     public func flushDraft() throws {
-        refresh()
-        guard needsDraft else { return }
         let engine = engine
+        // Strokes still in the queue count too.
+        if let new = try? blocking({ try await engine.flushedState() }) { apply(new) }
+        guard needsDraft else { return }
         let drafts = drafts
         let info = draftInfo
         draftRevision = try blocking {
