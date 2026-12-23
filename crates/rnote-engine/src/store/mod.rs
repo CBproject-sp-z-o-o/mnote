@@ -258,8 +258,10 @@ impl StrokeStore {
         // This ensures that we are able to continue displaying the strokes after undo/redo while they are rerendered.
         self.rebuild_retain_valid_keys_render_components();
 
-        let all_strokes = self.stroke_keys_unordered();
-        self.set_rendering_dirty_for_strokes(&all_strokes);
+        // Trashed ones too, they may come back.
+        for render_comp in self.render_components.values_mut() {
+            render_comp.set_dirty();
+        }
     }
 
     /// Record the current state and save it in the history.

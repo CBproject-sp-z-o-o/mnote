@@ -1,5 +1,4 @@
 // Imports
-use crate::Image;
 use crate::Svg;
 use anyhow::Context;
 use p2d::bounding_volume::Aabb;
@@ -365,7 +364,6 @@ impl Background {
     const DOTS_WIDTH: f64 = 1.5;
     const HEXAGON_HEIGHT: f64 = 2.0;
 
-    const TILE_MAX_SIZE: f64 = 128.0;
     const COLOR_DEFAULT: Color = Color::WHITE;
     const PATTERN_SIZE_DEFAULT: Vector2 = Vector2::new(32.0, 32.0);
     const PATTERN_COLOR_DEFAULT: Color = Color {
@@ -374,32 +372,6 @@ impl Background {
         b: 1.0,
         a: 1.0,
     };
-
-    /// Calculates the tile size as multiple of pattern_size with max size TITLE_MAX_SIZE
-    pub(crate) fn tile_size(&self) -> Vector2 {
-        let pattern_size = match self.pattern {
-            PatternStyle::None => Vector2::new(Self::TILE_MAX_SIZE, Self::TILE_MAX_SIZE),
-            PatternStyle::Lines => Vector2::new(Self::TILE_MAX_SIZE, self.pattern_size[1]),
-            PatternStyle::IsometricGrid | PatternStyle::IsometricDots => Vector2::new(
-                calc_width_iso_pattern(self.pattern_size[1]),
-                self.pattern_size[1],
-            ),
-            _ => self.pattern_size,
-        };
-        let tile_factor = Vector2::splat(Self::TILE_MAX_SIZE) / pattern_size;
-        let tile_width = if tile_factor[0] > 1.0 {
-            tile_factor[0].floor() * pattern_size[0]
-        } else {
-            pattern_size[0]
-        };
-        let tile_height = if tile_factor[1] > 1.0 {
-            tile_factor[1].floor() * pattern_size[1]
-        } else {
-            pattern_size[1]
-        };
-
-        Vector2::new(tile_width, tile_height)
-    }
 
     /// Generate the background svg, without Xml header or Svg root.
     pub(crate) fn gen_svg(
@@ -485,12 +457,6 @@ impl Background {
             .context("Converting Svg group node to String failed.")?;
 
         Ok(Svg { svg_data, bounds })
-    }
-
-    pub(crate) fn gen_tile_image(&self, image_scale: f64) -> Result<Image, anyhow::Error> {
-        let tile_bounds = Aabb::new(Vector2::ZERO, self.tile_size());
-        self.gen_svg(tile_bounds, true, false)?
-            .gen_image(image_scale)
     }
 
     pub(crate) fn draw_to_cairo(

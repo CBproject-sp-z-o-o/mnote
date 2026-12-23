@@ -19,12 +19,11 @@ pub use snapshot::EngineSnapshot;
 pub use strokecontent::{LayeredStroke, StrokeContent};
 
 // Imports
-use crate::Image;
 use crate::document::Layout;
 use crate::pens::PenMode;
 use crate::pens::{Pen, PenStyle};
 use crate::store::StrokeKey;
-use crate::store::render_comp::{self, RenderCompState};
+use crate::store::render_comp::RenderResult;
 use crate::strokes::content::GeneratedContentImages;
 use crate::strokes::textstroke::{TextAttribute, TextStyle};
 use crate::{Camera, Document, PenHolder, StrokeStore};
@@ -135,7 +134,11 @@ pub enum EngineTask {
         images: GeneratedContentImages,
         /// The image scale-factor the render task was using while generating the images.
         image_scale: f64,
+        /// Identifies the content the task was started for.
+        generation: u64,
     },
+    /// The rendering of a stroke failed.
+    RenderingFailed { key: StrokeKey, generation: u64 },
     /// Appends the images to the rendering of the given stroke.
     ///
     /// The state of the render component should be set **before** spawning a thread, generating images and sending this task,
@@ -204,11 +207,7 @@ pub struct Engine {
     #[serde(skip)]
     tasks_rx: Option<EngineTaskReceiver>,
     // Background rendering
-    #[serde(skip)]
-    background_tile_image: Option<Image>,
     // Origin indicator rendering
-    #[serde(skip)]
-    origin_indicator_image: Option<Image>,
 }
 
 impl Default for Engine {
@@ -227,8 +226,6 @@ impl Default for Engine {
             animation: Animation::default(),
             tasks_tx: EngineTaskSender(tasks_tx),
             tasks_rx: Some(EngineTaskReceiver(tasks_rx)),
-            background_tile_image: None,
-            origin_indicator_image: None,
         }
     }
 }
@@ -358,6 +355,10 @@ impl Engine {
     /// Undo the latest changes.
     pub fn undo(&mut self, now: Instant) -> WidgetFlags {
         let changed = self.can_undo();
+        if changed {
+            // Remember the size we leave, for redo.
+            self.store.stamp_geometry(&self.document);
+        }
         self.store.undo(now)
             | self.restore_document_geometry(changed)
             | self.doc_resize_autoexpand()
@@ -368,6 +369,9 @@ impl Engine {
     /// Redo the latest changes.
     pub fn redo(&mut self, now: Instant) -> WidgetFlags {
         let changed = self.can_redo();
+        if changed {
+            self.store.stamp_geometry(&self.document);
+        }
         self.store.redo(now)
             | self.restore_document_geometry(changed)
             | self.doc_resize_autoexpand()
@@ -435,32 +439,31 @@ impl Engine {
                 key,
                 images,
                 image_scale,
+                generation,
             } => {
-                if let Some(state) = self.store.render_comp_state(key) {
-                    match state {
-                        RenderCompState::Complete | RenderCompState::ForViewport(_) => {
-                            // The rendering was already regenerated in the meantime,
-                            // so we just discard the render task result
-                        }
-                        RenderCompState::BusyRenderingInTask => {
-                            if (self.camera.image_scale()
-                                - render_comp::RENDER_IMAGE_SCALE_TOLERANCE
-                                ..self.camera.image_scale()
-                                    + render_comp::RENDER_IMAGE_SCALE_TOLERANCE)
-                                .contains(&image_scale)
-                            {
-                                // Only when the image scale is roughly the same as when the render task was started,
-                                // the new images are considered valid and can replace the old.
-                                self.store.replace_rendering_with_images(key, images);
-                            }
-                            widget_flags.redraw = true;
-                        }
-                        RenderCompState::Dirty => {
-                            // If the state was flagged dirty in the meantime,
-                            // it is expected that retriggering rendering will be handled elsewhere
-                        }
+                match self.store.finish_render_task(
+                    key,
+                    generation,
+                    image_scale,
+                    self.camera.image_scale(),
+                    Some(images),
+                ) {
+                    RenderResult::Applied => widget_flags.redraw = true,
+                    RenderResult::Outdated => {}
+                    RenderResult::WrongScale => {
+                        self.store.regenerate_rendering_for_stroke_threaded(
+                            self.tasks_tx.clone(),
+                            key,
+                            self.camera.viewport(),
+                            self.camera.image_scale(),
+                        );
                     }
                 }
+            }
+            EngineTask::RenderingFailed { key, generation } => {
+                let image_scale = self.camera.image_scale();
+                self.store
+                    .finish_render_task(key, generation, image_scale, image_scale, None);
             }
             EngineTask::AppendImagesToStroke { key, images } => {
                 self.store.append_rendering_images(key, images);
@@ -691,6 +694,7 @@ impl Engine {
             widget_flags |= self.store.record_geometry(&self.document)
                 | self.update_rendering_current_viewport();
             widget_flags.resize = true;
+            widget_flags.store_modified = true;
         }
         widget_flags
     }
