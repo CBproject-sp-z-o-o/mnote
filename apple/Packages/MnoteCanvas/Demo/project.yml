@@ -1,0 +1,44 @@
+name: MnoteCanvasDemo
+options:
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    ARCHS: arm64
+    CODE_SIGN_IDENTITY: "-"
+    GENERATE_INFOPLIST_FILE: YES
+packages:
+  MnoteCanvas:
+    path: ..
+  MnoteEngine:
+    path: ../../MnoteEngine
+targets:
+  CanvasDemoMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources: [Sources]
+    dependencies:
+      - package: MnoteCanvas
+      - package: MnoteEngine
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.mnote.canvasdemo
+        INFOPLIST_KEY_NSHighResolutionCapable: YES
+  CanvasDemoiOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources: [Sources]
+    dependencies:
+      - package: MnoteCanvas
+      - package: MnoteEngine
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.mnote.canvasdemo.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES

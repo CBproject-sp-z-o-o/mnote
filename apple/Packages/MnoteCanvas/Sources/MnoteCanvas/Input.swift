@@ -1,0 +1,178 @@
+import Foundation
+import QuartzCore
+public import MnoteEngine
+
+/// Keeps the pen stream well formed and in order until the engine has taken all of it.
+public nonisolated struct PenQueue {
+    /// The most samples `mnote_pen_push` takes at once.
+    public static let batchLimit = 4096
+
+    public private(set) var pending: [MnotePenSample] = []
+    public private(set) var isDown = false
+    private var last: MnotePenSample?
+
+    public init() {}
+
+    public mutating func append(_ samples: some Sequence<MnotePenSample>) {
+        for var sample in samples {
+            // One bad value would make the engine reject the whole batch.
+            guard sample.time_s.isFinite, sample.x.isFinite, sample.y.isFinite else { continue }
+            if !sample.pressure.isFinite { sample.pressure = 0.5 }
+            switch PenPhase(rawValue: sample.phase) {
+            case .down:
+                // A lost release must not merge two strokes.
+                if isDown, let last { pending.append(last.with(phase: PenPhase.cancel)) }
+                isDown = true
+            case .move:
+                if !isDown { sample.phase = PenPhase.hover.rawValue }
+            case .up, .cancel:
+                if !isDown { continue }
+                isDown = false
+            default:
+                // Hovering while down cannot happen.
+                if isDown { continue }
+            }
+            pending.append(sample)
+            last = sample
+        }
+    }
+
+    /// End a stroke in progress without committing it.
+    public mutating func cancel(time: Double) {
+        guard isDown, var sample = last else { return }
+        sample.time_s = time
+        append([sample.with(phase: PenPhase.cancel)])
+    }
+
+    /// Hand over as much as `push` takes. It returns how many samples it accepted, oldest first.
+    /// Returns whether everything was taken.
+    @discardableResult
+    public mutating func flush(_ push: (UnsafeBufferPointer<MnotePenSample>) -> Int) -> Bool {
+        var done = 0
+        pending.withUnsafeBufferPointer { all in
+            while done < all.count {
+                let rest = UnsafeBufferPointer(rebasing: all[done..<min(all.count, done + Self.batchLimit)])
+                let taken = push(rest)
+                if taken <= 0 { break }
+                done += min(taken, rest.count)
+            }
+        }
+        pending.removeFirst(done)
+        // A document which takes nothing must not grow the queue without bound.
+        if pending.count > 4 * Self.batchLimit {
+            pending.removeAll {
+                $0.phase == PenPhase.move.rawValue || $0.phase == PenPhase.hover.rawValue
+            }
+        }
+        return pending.isEmpty
+    }
+}
+
+/// `MnotePenSample.phase`. The C enum's type name is ambiguous in Swift, hence this copy.
+public nonisolated enum PenPhase: UInt8, Sendable {
+    case down, move, up, hover, cancel
+}
+
+/// `MnotePenSample.tool`.
+public nonisolated enum PenTool: UInt8, Sendable {
+    case pen, eraser, mouse, touch
+}
+
+nonisolated extension MnotePenSample {
+    public init(
+        time: Double, x: Double, y: Double, pressure: Double = 0.5, tiltX: Double = 0, tiltY: Double = 0,
+        phase: PenPhase, tool: PenTool = .pen, modifiers: UInt8 = 0
+    ) {
+        self.init(
+            time_s: time, x: x, y: y, pressure: pressure, tilt_x: tiltX, tilt_y: tiltY,
+            phase: phase.rawValue, tool: tool.rawValue, modifiers: modifiers)
+    }
+
+    func with(phase: PenPhase) -> MnotePenSample {
+        var sample = self
+        sample.phase = phase.rawValue
+        return sample
+    }
+}
+
+/// A recorded pen stream, times relative to its start.
+public nonisolated struct PenRecording: Codable, Sendable {
+    public struct Sample: Codable, Sendable {
+        public var t, x, y, p, tx, ty: Double
+        public var phase, tool, modifiers: UInt8
+    }
+
+    public var samples: [Sample] = []
+
+    public init() {}
+
+    public mutating func record(_ batch: some Sequence<MnotePenSample>, start: Double) {
+        samples += batch.map {
+            Sample(
+                t: $0.time_s - start, x: $0.x, y: $0.y, p: $0.pressure, tx: $0.tilt_x, ty: $0.tilt_y,
+                phase: $0.phase, tool: $0.tool, modifiers: $0.modifiers)
+        }
+    }
+
+    public func samples(startingAt start: Double) -> [MnotePenSample] {
+        samples.map {
+            MnotePenSample(
+                time_s: start + $0.t, x: $0.x, y: $0.y, pressure: $0.p, tilt_x: $0.tx, tilt_y: $0.ty,
+                phase: $0.phase, tool: $0.tool, modifiers: $0.modifiers)
+        }
+    }
+
+    /// Wavy lines of handwriting size, `rate` samples per second, for tests and benchmarks.
+    public static func synthetic(
+        strokes: Int, samplesPerStroke: Int = 120, origin: SIMD2<Double> = [80, 120], rate: Double = 240
+    ) -> PenRecording {
+        var recording = PenRecording()
+        var t = 0.0
+        for stroke in 0..<strokes {
+            let y = origin.y + Double(stroke % 14) * 42
+            let x = origin.x + Double(stroke / 14) * 260
+            for i in 0..<samplesPerStroke {
+                let u = Double(i) / Double(samplesPerStroke - 1)
+                let phase =
+                    i == 0 ? PenPhase.down : i == samplesPerStroke - 1 ? PenPhase.up : PenPhase.move
+                recording.samples.append(
+                    Sample(
+                        t: t, x: x + u * 220, y: y + sin(u * 28) * 14, p: 0.2 + 0.7 * sin(u * .pi),
+                        tx: 0, ty: 0, phase: phase.rawValue, tool: PenTool.pen.rawValue,
+                        modifiers: 0))
+                t += 1 / rate
+            }
+            t += 0.05
+        }
+        return recording
+    }
+}
+
+/// Replays a recording through the same entry point as real events, at its original pace.
+public enum EventReplayer {
+    /// `interval` groups the samples of one display refresh, as the system delivers them.
+    public static func replay(
+        _ recording: PenRecording, into controller: CanvasController, interval: Double = 1.0 / 120
+    ) async {
+        let start = CanvasClock.now()
+        let samples = recording.samples(startingAt: start)
+        var i = 0
+        while i < samples.count, !Task.isCancelled {
+            let now = CanvasClock.now()
+            var batch: [MnotePenSample] = []
+            while i < samples.count, samples[i].time_s <= now {
+                batch.append(samples[i])
+                i += 1
+            }
+            if !batch.isEmpty { controller.input(batch) }
+            try? await Task.sleep(for: .seconds(interval))
+        }
+    }
+}
+
+/// The clock of event timestamps: seconds of uptime without sleep.
+public nonisolated enum CanvasClock {
+    public static func now() -> Double {
+        CACurrentMediaTime()
+    }
+}
