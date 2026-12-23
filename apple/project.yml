@@ -1,0 +1,111 @@
+name: mnote
+options:
+  bundleIdPrefix: org.cbproject
+  deploymentTarget: {macOS: "26.0", iOS: "26.0"}
+  createIntermediateGroups: true
+settings:
+  base:
+    # The one place for the bundle id (a proposal) and the version.
+    MNOTE_BUNDLE_ID: org.cbproject.mnote
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    ARCHS: arm64
+    SWIFT_VERSION: 6.0
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+packages:
+  MnoteEngine: {path: Packages/MnoteEngine}
+  MnoteCore: {path: Packages/MnoteCore}
+targets:
+  mnote:
+    type: application
+    supportedDestinations: [macOS, iOS]
+    sources:
+      - App
+      - Resources/Fonts
+    dependencies:
+      - package: MnoteEngine
+      - package: MnoteCore
+    entitlements:
+      path: Resources/mnote.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: mnote
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.productivity
+        NSSupportsSuddenTermination: false
+        NSSupportsAutomaticTermination: false
+        UILaunchScreen: {}
+        UISupportsDocumentBrowser: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: rnote Document
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Default
+            LSItemContentTypes: [com.github.flxzt.rnote.document]
+            NSDocumentClass: MnoteDocument
+          - CFBundleTypeName: Xournal++ Document
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [org.xournalpp.xournalpp.document]
+            NSDocumentClass: MnoteDocument
+          # Import roles; the import itself comes with the full interface.
+          - CFBundleTypeName: PDF, SVG or image to import
+            CFBundleTypeRole: None
+            LSHandlerRank: None
+            LSItemContentTypes: [com.adobe.pdf, public.svg-image, public.png, public.jpeg]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.github.flxzt.rnote.document
+            UTTypeDescription: rnote Document
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [rnote]
+              public.mime-type: [application/rnote]
+          - UTTypeIdentifier: org.xournalpp.xournalpp.document
+            UTTypeDescription: Xournal++ Document
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [xopp]
+              public.mime-type: [application/x-xopp]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(MNOTE_BUNDLE_ID)
+        PRODUCT_NAME: mnote
+        TARGETED_DEVICE_FAMILY: "1,2"
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": ""
+        ENABLE_HARDENED_RUNTIME: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        "CODE_SIGN_IDENTITY[sdk=macosx*]": "-"
+        PROVISIONING_PROFILE_SPECIFIER: ""
+  mnoteUITests:
+    type: bundle.ui-testing
+    supportedDestinations: [iOS]
+    sources: [UITests/iOS]
+    dependencies:
+      - target: mnote
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(MNOTE_BUNDLE_ID).uitests
+        TARGETED_DEVICE_FAMILY: "1,2"
+schemes:
+  mnote:
+    build:
+      targets: {mnote: all}
+    test:
+      targets: [mnoteUITests]
