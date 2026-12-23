@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 public import MnoteEngine
 
 /// Keeps the pen stream well formed and in order until the engine has taken all of it.
@@ -172,6 +173,6 @@ public enum EventReplayer {
 /// The clock of event timestamps: seconds of uptime without sleep.
 public nonisolated enum CanvasClock {
     public static func now() -> Double {
-        Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9
+        CACurrentMediaTime()
     }
 }

@@ -1,0 +1,206 @@
+import MnoteCanvas
+import MnoteEngine
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Driven by launch arguments only:
+///   --file PATH     open a .rnote file
+///   --zoom Z        zoom after opening
+///   --replay N      replay N synthetic strokes
+///   --bench         measure inking, then panning and zooming
+///   --select        select everything, to show the overlay
+///   --hud           debug overlay
+///   --snapshot PATH write a PNG of the canvas
+///   --out PATH      write the report there too
+///   --quit          exit when done
+struct Arguments {
+    let all = CommandLine.arguments
+
+    func value(_ name: String) -> String? {
+        guard let i = all.firstIndex(of: name), i + 1 < all.count else { return nil }
+        return all[i + 1]
+    }
+    func has(_ name: String) -> Bool { all.contains(name) }
+}
+
+@main
+struct DemoApp: App {
+    @State private var model = DemoModel()
+
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                if let controller = model.controller {
+                    CanvasView(controller: controller).ignoresSafeArea()
+                } else {
+                    Text(model.status)
+                }
+            }
+            .task { await model.run() }
+            #if os(macOS)
+                .frame(width: 1200, height: 780)
+            #endif
+        }
+    }
+}
+
+@Observable
+final class DemoModel {
+    var controller: CanvasController?
+    var status = "Opening"
+    private var document: EngineDocument?
+    private var report = ""
+    private let arguments = Arguments()
+
+    private func log(_ line: String) {
+        print(line)
+        fflush(stdout)
+        report += line + "\n"
+        if let out = arguments.value("--out") {
+            try? report.write(toFile: out, atomically: true, encoding: .utf8)
+        }
+    }
+
+    func run() async {
+        guard document == nil else { return }
+        do {
+            let started = CanvasClock.now()
+            let document: EngineDocument
+            if let path = arguments.value("--file") {
+                document = try await EngineDocument.open(data: Data(contentsOf: URL(filePath: path)))
+            } else {
+                document = try EngineDocument()
+            }
+            self.document = document
+            let controller = try CanvasController(source: document)
+            controller.showsScrollIndicators = true
+            controller.showsDebugOverlay = arguments.has("--hud")
+            controller.onShortcut = { [weak document] key in _ = document?.handle.shortcut(key: key) }
+            self.controller = controller
+            Task {
+                for await event in document.events {
+                    switch event {
+                    case .frameReady: controller.frameReady()
+                    case .error(let message), .poisoned(let message): self.log("engine: \(message)")
+                    case .stateChanged: break
+                    }
+                }
+            }
+            #if os(macOS)
+                // Visible without taking the focus, else the display link is throttled.
+                for window in NSApplication.shared.windows {
+                    window.level = .floating
+                    window.orderFrontRegardless()
+                }
+            #endif
+            while !controller.isReady { try await Task.sleep(for: .milliseconds(5)) }
+            log(String(format: "first frame %.0f ms after start", (CanvasClock.now() - started) * 1000))
+            if let zoom = arguments.value("--zoom").flatMap(Double.init) {
+                controller.setZoom(zoom, anchor: .zero)
+            }
+            try await Task.sleep(for: .seconds(1.5))
+            log("camera offset \(controller.camera.offset) zoom \(controller.camera.zoom) size \(controller.camera.size)")
+
+            if let strokes = arguments.value("--replay").flatMap(Int.init) {
+                await EventReplayer.replay(.synthetic(strokes: strokes), into: controller)
+                try await Task.sleep(for: .seconds(1))
+                log("replayed \(strokes) strokes")
+                log(controller.statistics.summary)
+            }
+            if arguments.has("--select") {
+                _ = document.handle.selectAll()
+                try await Task.sleep(for: .seconds(1))
+            }
+            if arguments.has("--bench") { try await bench(controller) }
+            if let path = arguments.value("--snapshot") {
+                try snapshot(controller, to: URL(filePath: path))
+                log("snapshot \(path)")
+            }
+            log("done")
+            if arguments.has("--quit") { exit(0) }
+        } catch {
+            status = "\(error)"
+            log("failed: \(error)")
+            if arguments.has("--quit") { exit(1) }
+        }
+    }
+
+    private func bench(_ controller: CanvasController) async throws {
+        controller.resetStatistics()
+        await EventReplayer.replay(.synthetic(strokes: 28), into: controller)
+        try await Task.sleep(for: .seconds(0.5))
+        log("== inking\n" + controller.statistics.summary)
+
+        controller.resetStatistics()
+        var cpu = CanvasClock.now()
+        // Pan like a trackpad, one step per display refresh.
+        for i in 0..<600 {
+            controller.scroll(by: [sin(Double(i) / 40) * 6, i < 300 ? 14 : -14])
+            try await Task.sleep(for: .seconds(1.0 / 120))
+        }
+        log(String(format: "== panning (%.1f s)\n", CanvasClock.now() - cpu) + controller.statistics.summary)
+
+        controller.resetStatistics()
+        cpu = CanvasClock.now()
+        for i in 0..<480 {
+            controller.setZoom(1 + 0.6 * sin(Double(i) / 50))
+            try await Task.sleep(for: .seconds(1.0 / 120))
+        }
+        log(String(format: "== zooming (%.1f s)\n", CanvasClock.now() - cpu) + controller.statistics.summary)
+
+        controller.setZoom(1)
+        try await Task.sleep(for: .seconds(2))
+        controller.resetStatistics()
+        let before = Self.processorTime()
+        try await Task.sleep(for: .seconds(10))
+        log(String(format: "== idle 10 s: process CPU %.1f ms, frames %d", (Self.processorTime() - before) * 1000,
+            controller.statistics.frames))
+    }
+
+    private static func processorTime() -> Double {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1e6 }
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    }
+
+    private func snapshot(_ controller: CanvasController, to url: URL) throws {
+        let camera = controller.camera
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: CanvasRenderer.colorPixelFormat, width: Int(camera.size.x * camera.scale),
+            height: Int(camera.size.y * camera.scale), mipmapped: false)
+        descriptor.usage = [.renderTarget, .shaderRead]
+        guard let texture = controller.renderer.device.makeTexture(descriptor: descriptor) else { return }
+        repeat {
+            guard let commands = controller.renderer.encode(camera: camera, target: texture) else {
+                usleep(1000)
+                continue
+            }
+            commands.commit()
+            commands.waitUntilCompleted()
+        } while controller.renderer.hasPendingUploads
+        let width = texture.width, height = texture.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        #if os(macOS)
+            if texture.storageMode == .managed {
+                let commands = controller.renderer.device.makeCommandQueue()!.makeCommandBuffer()!
+                let blit = commands.makeBlitCommandEncoder()!
+                blit.synchronize(resource: texture)
+                blit.endEncoding()
+                commands.commit()
+                commands.waitUntilCompleted()
+            }
+        #endif
+        texture.getBytes(&pixels, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard
+            let context = CGContext(
+                data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info),
+            let image = context.makeImage(),
+            let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else { return }
+        CGImageDestinationAddImage(destination, image, nil)
+        CGImageDestinationFinalize(destination)
+    }
+}
