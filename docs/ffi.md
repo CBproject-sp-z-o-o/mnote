@@ -30,7 +30,16 @@ go into **one ordered queue**; engine tasks (render results, timers) are handled
 | `close()` | waits for the engine thread (also on release) |
 | delegate callbacks | **on the engine thread**: return quickly, do not call back synchronously. `EngineDocument.events` does this for you |
 
-Documents are `u64` ids in C. An unknown or closed id is harmless.
+Documents are `u64` ids in C. An unknown or closed id is harmless. `close()` also releases the
+delegate, which ends the `events` stream.
+
+Engine threads are kept and reused (up to 8 idle): Pango's per-thread font map is never freed.
+
+## Startup
+
+Call `EngineDocument.prewarm()` once when the app starts. The first use of text rendering on a
+thread costs 30-75 ms; `prewarm` pays it for the worker threads, and each document thread warms
+itself once its first frame is out (or before its first command).
 
 ## Coordinates and time
 

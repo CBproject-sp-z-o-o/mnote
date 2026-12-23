@@ -8,6 +8,7 @@
         private var controller: CanvasController
         private var link: UIUpdateLink!
         private var needsRender = false
+        private var idleTicks = 0
         private var pan: UIPanGestureRecognizer!
         private var pinch: UIPinchGestureRecognizer!
         private var hover: UIHoverGestureRecognizer!
@@ -151,8 +152,18 @@
         }
 
         private func frame(_ info: UIUpdateInfo) {
-            guard needsRender, metalLayer.drawableSize.width > 0 else { return }
+            guard needsRender, metalLayer.drawableSize.width > 0 else {
+                // Stays on for a moment: switching it off between two scroll events drops frames.
+                idleTicks += 1
+                if idleTicks > 30 {
+                    link.requiresContinuousUpdates = false
+                    link.isEnabled = false
+                    lastPresented = nil
+                }
+                return
+            }
             needsRender = false
+            idleTicks = 0
             controller.setDisplayRefresh(1 / Double(window?.screen.maximumFramesPerSecond ?? 60))
             var drawable: (any CAMetalDrawable)?
             let result = controller.render(
@@ -162,22 +173,19 @@
                 }, targetTime: info.estimatedPresentationTime)
             if let commandBuffer = result.commandBuffer, let drawable {
                 let state = signposter.beginInterval("present")
+                // The simulator cannot say when a drawable was shown.
+                #if !targetEnvironment(simulator)
                 let times = result.sampleTimes
                 drawable.addPresentedHandler { @Sendable [weak self] drawable in
                     let time = drawable.presentedTime
                     Task { @MainActor in self?.presented(at: time, sampleTimes: times) }
                 }
+                #endif
                 commandBuffer.present(drawable)
                 commandBuffer.commit()
                 signposter.endInterval("present", state)
             }
-            if result.needsMore {
-                needsRender = true
-            } else if !needsRender {
-                link.requiresContinuousUpdates = false
-                link.isEnabled = false
-                lastPresented = nil
-            }
+            if result.needsMore { needsRender = true }
         }
 
         private func presented(at time: Double, sampleTimes: [Double]) {

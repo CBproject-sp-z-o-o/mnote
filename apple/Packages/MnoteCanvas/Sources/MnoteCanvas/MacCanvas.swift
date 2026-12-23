@@ -6,12 +6,16 @@
 
     final class MacCanvas: NSView, CanvasHost {
         private var controller: CanvasController
-        private var link: CAMetalDisplayLink?
+        private var link: CADisplayLink?
         private var input: PenRecognizer!
         private var proximityMonitor: Any?
         private var hud: NSTextField?
         private var hudTimer: Timer?
         private var lastPresented: Double?
+        private var needsRender = true
+        /// Display refreshes without anything to draw. The link stays on for a moment: pausing it between
+        /// two scroll events drops frames.
+        private var idleTicks = 0
         fileprivate var erasing = false
         private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 
@@ -88,10 +92,10 @@
             controller.host = self
             updateSize()
             if link == nil {
-                let link = CAMetalDisplayLink(metalLayer: metalLayer)
-                link.delegate = self
+                // The view's display link, not CAMetalDisplayLink: measured at 60 Hz, that one aims three
+                // refreshes ahead whatever latency is asked for.
+                let link = displayLink(target: self, selector: #selector(frame(_:)))
                 link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-                link.preferredFrameLatency = 1
                 link.add(to: .main, forMode: .common)
                 self.link = link
             }
@@ -139,6 +143,7 @@
         }
 
         func setNeedsRender() {
+            needsRender = true
             link?.isPaused = false
         }
 
@@ -225,18 +230,30 @@
         }
     }
 
-    extension MacCanvas: CAMetalDisplayLinkDelegate {
-        nonisolated func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-            // Added to the main run loop.
-            nonisolated(unsafe) let update = update
-            MainActor.assumeIsolated { frame(update) }
-        }
-
-        private func frame(_ update: CAMetalDisplayLink.Update) {
-            let drawable = update.drawable
+    extension MacCanvas {
+        @objc private func frame(_ link: CADisplayLink) {
+            guard needsRender else {
+                idleTicks += 1
+                if idleTicks > 30 {
+                    link.isPaused = true
+                    lastPresented = nil
+                }
+                return
+            }
+            needsRender = false
+            idleTicks = 0
+            // A composited window cannot tear, and waiting for the vertical sync in addition to the
+            // compositor costs a whole frame. Full screen may be scanned out directly: sync there.
+            let sync = window?.styleMask.contains(.fullScreen) == true
+            if metalLayer.displaySyncEnabled != sync { metalLayer.displaySyncEnabled = sync }
             controller.setDisplayRefresh(1 / Double(window?.screen?.maximumFramesPerSecond ?? 60))
-            let result = controller.render(into: { drawable.texture }, targetTime: update.targetPresentationTimestamp)
-            if let commandBuffer = result.commandBuffer {
+            var drawable: (any CAMetalDrawable)?
+            let result = controller.render(
+                into: { [metalLayer] in
+                    drawable = metalLayer.nextDrawable()
+                    return drawable?.texture
+                }, targetTime: link.targetTimestamp)
+            if let commandBuffer = result.commandBuffer, let drawable {
                 let state = signposter.beginInterval("present")
                 let times = result.sampleTimes
                 drawable.addPresentedHandler { @Sendable [weak self] drawable in
@@ -247,10 +264,7 @@
                 commandBuffer.commit()
                 signposter.endInterval("present", state)
             }
-            if !result.needsMore {
-                link?.isPaused = true
-                lastPresented = nil
-            }
+            if result.needsMore { needsRender = true }
         }
 
         private func presented(at time: Double, sampleTimes: [Double]) {

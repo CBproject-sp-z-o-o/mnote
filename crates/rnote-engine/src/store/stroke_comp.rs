@@ -204,6 +204,7 @@ impl StrokeStore {
             return;
         };
         stroke.set_pos(pos);
+        self.key_tree.update_with_key(key, stroke.bounds());
     }
 
     /// Translate the strokes by the offset.

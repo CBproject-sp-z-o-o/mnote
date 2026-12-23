@@ -1,5 +1,4 @@
 // Imports
-use super::chrono_comp::StrokeLayer;
 use super::{Stroke, StrokeKey, StrokeStore};
 use crate::Drawable;
 use crate::Image;
@@ -402,13 +401,8 @@ impl StrokeStore {
                             render_comp.live_tail.push(n_last_segments);
 
                             if render_comp.live_tail.len() >= LIVE_TAIL_MAX {
-                                let multiply = self
-                                    .chrono_components
-                                    .get(key)
-                                    .is_some_and(|c| c.layer == StrokeLayer::Highlighter);
                                 match brushstroke.gen_image_for_segment_chunks(
                                     &render_comp.live_tail,
-                                    multiply,
                                     image_scale,
                                 ) {
                                     Ok(merged) => {
