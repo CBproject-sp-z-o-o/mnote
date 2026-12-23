@@ -9,6 +9,7 @@ let linkerSettings: [LinkerSetting] = [
     .linkedLibrary("z"),
     .linkedLibrary("xml2"),
     .linkedLibrary("iconv"),
+    .linkedLibrary("resolv"),
     .linkedLibrary("objc"),
     .linkedLibrary("c++"),
     .linkedFramework("CoreFoundation"),

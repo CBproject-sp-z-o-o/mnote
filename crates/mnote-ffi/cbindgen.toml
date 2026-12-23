@@ -8,6 +8,7 @@ usize_is_size_t = true
 documentation_style = "c99"
 
 [export]
+exclude = ["objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "clock_gettime_nsec_np"]
 include = ["MnotePenPhase", "MnoteTool", "MnoteModifier", "MnoteBlend", "MnoteOverlayKind", "MnotePathVerb"]
 
 [export.rename]

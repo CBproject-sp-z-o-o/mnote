@@ -86,7 +86,8 @@ pub(crate) struct DocShared {
     /// Signalled once the engine is dropped.
     done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     thread: OnceLock<ThreadId>,
-    delegate: Option<Arc<dyn DocumentDelegate>>,
+    /// Dropped on close, which lets the host end its event stream.
+    delegate: Mutex<Option<Arc<dyn DocumentDelegate>>>,
 }
 
 impl std::fmt::Debug for DocShared {
@@ -270,10 +271,11 @@ impl Drop for AutoreleasePool {
 
 impl DocShared {
     fn notify(&self, f: impl FnOnce(&dyn DocumentDelegate)) {
-        let Some(delegate) = self.delegate.as_deref() else {
+        // Not locked during the call, it may close the document.
+        let Some(delegate) = lock(&self.delegate).clone() else {
             return;
         };
-        if catch_unwind(AssertUnwindSafe(|| f(delegate))).is_err() {
+        if catch_unwind(AssertUnwindSafe(|| f(&*delegate))).is_err() {
             error!("The document delegate panicked");
         }
     }
@@ -385,6 +387,7 @@ impl DocShared {
             error!("The engine thread panicked");
         }
         lock(&self.frame).take();
+        lock(&self.delegate).take();
     }
 }
 
@@ -451,7 +454,7 @@ pub(crate) fn spawn(setup: Setup) -> Result<Arc<DocShared>, MnoteError> {
         closed: AtomicBool::new(false),
         done: Mutex::default(),
         thread: OnceLock::new(),
-        delegate: setup.delegate.clone(),
+        delegate: Mutex::new(setup.delegate.clone()),
     });
     REGISTRY
         .write()
