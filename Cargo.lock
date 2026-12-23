@@ -2630,6 +2630,7 @@ dependencies = [
  "kurbo",
  "parry2d-f64",
  "piet",
+ "piet-cairo",
  "rayon",
  "rnote-compose",
  "rnote-engine",

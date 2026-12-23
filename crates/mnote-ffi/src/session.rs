@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, OnceLock, PoisonError, RwLock};
-use std::thread::{JoinHandle, ThreadId};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use tracing::error;
 
@@ -83,7 +83,8 @@ pub(crate) struct DocShared {
     ui: Mutex<Option<UiState>>,
     poisoned: OnceLock<String>,
     closed: AtomicBool,
-    join: Mutex<Option<JoinHandle<()>>>,
+    /// Signalled once the engine is dropped.
+    done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     thread: OnceLock<ThreadId>,
     delegate: Option<Arc<dyn DocumentDelegate>>,
 }
@@ -140,6 +141,77 @@ pub(crate) fn install_rayon_panic_handler() {
             error!("Could not install the rayon panic handler, Err: {e}");
         }
     });
+}
+
+/// The first stroke of a process pays for tens of milliseconds of one-time setup. Draw one on a
+/// throwaway engine, in the background, before the user does.
+pub(crate) fn prewarm() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        install_rayon_panic_handler();
+        let spawned = std::thread::Builder::new()
+            .name("mnote-prewarm".into())
+            .stack_size(8 << 20)
+            .spawn(|| {
+                let _pool = AutoreleasePool::new();
+                if catch_unwind(draw_throwaway_stroke).is_err() {
+                    error!("Prewarming the engine panicked");
+                }
+            });
+        if let Err(e) = spawned {
+            error!("Could not start the prewarm thread, Err: {e}");
+        }
+    });
+}
+
+/// Pango loads its font map once per thread, 30 to 60 ms, on the first use.
+// shortcut: replace with `rnote_engine::prewarm()` once the engine has it.
+fn warm_thread() {
+    let _ = piet_cairo::CairoText::new();
+}
+
+fn draw_throwaway_stroke() {
+    // Also the workers, without waiting for them.
+    rayon::spawn_broadcast(|_| {
+        let _pool = AutoreleasePool::new();
+        warm_thread();
+    });
+    warm_thread();
+    let mut engine = Engine::default();
+    let Some(mut tasks) = engine.take_engine_tasks_rx() else {
+        return;
+    };
+    let _ = engine.install_config(&EngineConfigShared::from(EngineConfig::default()), None);
+    let _ = engine.set_active(true);
+    for i in 0..8 {
+        let element = Element::new(Vector2::new(20.0 + f64::from(i) * 4.0, 20.0), 0.5);
+        let modifier_keys = Default::default();
+        let event = if i < 7 {
+            PenEvent::Down {
+                element,
+                modifier_keys,
+            }
+        } else {
+            PenEvent::Up {
+                element,
+                modifier_keys,
+            }
+        };
+        let _ = engine.handle_pen_event(event, None, Instant::now());
+    }
+    let mut presentation = Presentation::default();
+    engine.present(engine.camera.viewport(), &mut presentation);
+    // Let the render tasks finish, they warm up the worker threads.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !presentation.placeholders.is_empty() && Instant::now() < deadline {
+        match tasks.recv().now_or_never() {
+            Some(Some(task)) => {
+                let _ = engine.handle_engine_task(task);
+                engine.present(engine.camera.viewport(), &mut presentation);
+            }
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
 }
 
 mod clock {
@@ -285,9 +357,7 @@ impl DocShared {
     pub(crate) fn acquire_frame(&self, last_seq: u64) -> Option<Arc<FrameData>> {
         // Before reading, so a frame published meanwhile is announced again.
         self.frame_announced.store(false, Ordering::Release);
-        lock(&self.frame)
-            .clone()
-            .filter(|f| f.view.seq > last_seq)
+        lock(&self.frame).clone().filter(|f| f.view.seq > last_seq)
     }
 
     pub(crate) fn ui_state(&self) -> Result<UiState, MnoteError> {
@@ -306,11 +376,11 @@ impl DocShared {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
         let _ = lock(&self.queue).tx.unbounded_send(Msg::Close);
-        let join = lock(&self.join).take();
+        let done = lock(&self.done).take();
         // Released from a delegate callback we are on the engine thread itself.
         if self.thread.get() != Some(&std::thread::current().id())
-            && let Some(join) = join
-            && join.join().is_err()
+            && let Some(done) = done
+            && done.recv().is_err()
         {
             error!("The engine thread panicked");
         }
@@ -324,6 +394,43 @@ pub(crate) struct Setup {
     pub document: DocumentConfig,
     pub snapshot: Option<EngineSnapshot>,
     pub delegate: Option<Arc<dyn DocumentDelegate>>,
+}
+
+/// The work of one document. Returns whether its thread may serve another one.
+type Work = Box<dyn FnOnce() -> bool + Send>;
+
+/// Engine threads waiting for a document. They are reused because Pango keeps per-thread state
+/// (its CoreText font map) which it never frees: a new thread per document would leak it.
+static IDLE: Mutex<Vec<std::sync::mpsc::Sender<Work>>> = Mutex::new(Vec::new());
+const IDLE_MAX: usize = 8;
+
+fn run_on_engine_thread(mut work: Work) -> std::io::Result<()> {
+    while let Some(idle) = { lock(&IDLE).pop() } {
+        match idle.send(work) {
+            Ok(()) => return Ok(()),
+            Err(std::sync::mpsc::SendError(returned)) => work = returned,
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Work>();
+    std::thread::Builder::new()
+        .name("mnote-engine".into())
+        .stack_size(8 << 20)
+        .spawn(move || {
+            while work() {
+                {
+                    let mut idle = lock(&IDLE);
+                    if idle.len() >= IDLE_MAX {
+                        break;
+                    }
+                    idle.push(tx.clone());
+                }
+                match rx.recv() {
+                    Ok(next) => work = next,
+                    Err(_) => break,
+                }
+            }
+        })?;
+    Ok(())
 }
 
 pub(crate) fn spawn(setup: Setup) -> Result<Arc<DocShared>, MnoteError> {
@@ -342,7 +449,7 @@ pub(crate) fn spawn(setup: Setup) -> Result<Arc<DocShared>, MnoteError> {
         ui: Mutex::default(),
         poisoned: OnceLock::new(),
         closed: AtomicBool::new(false),
-        join: Mutex::default(),
+        done: Mutex::default(),
         thread: OnceLock::new(),
         delegate: setup.delegate.clone(),
     });
@@ -352,33 +459,36 @@ pub(crate) fn spawn(setup: Setup) -> Result<Arc<DocShared>, MnoteError> {
         .insert(id, Arc::clone(&shared));
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    *lock(&shared.done) = Some(done_rx);
     let thread_shared = Arc::clone(&shared);
-    let join = std::thread::Builder::new()
-        .name(format!("mnote-engine-{id}"))
-        .stack_size(8 << 20)
-        .spawn(move || {
-            let shared = thread_shared;
-            let _ = shared.thread.set(std::thread::current().id());
-            let _pool = AutoreleasePool::new();
-            let start = catch_unwind(AssertUnwindSafe(|| {
-                let (mut session, tasks) = Session::new(setup, Arc::clone(&shared));
-                session.publish();
-                (session, tasks)
-            }));
-            match start {
-                Ok((session, tasks)) => {
-                    let _ = ready_tx.send(Ok(()));
-                    run(session, rx, tasks);
-                }
-                Err(panic) => {
-                    let _ = ready_tx.send(Err(panic_message(&*panic)));
-                }
+    run_on_engine_thread(Box::new(move || {
+        let shared = thread_shared;
+        let _ = shared.thread.set(std::thread::current().id());
+        let _pool = AutoreleasePool::new();
+        let start = catch_unwind(AssertUnwindSafe(|| {
+            let (mut session, tasks) = Session::new(setup, Arc::clone(&shared));
+            session.publish();
+            (session, tasks)
+        }));
+        let reusable = match start {
+            Ok((session, tasks)) => {
+                let _ = ready_tx.send(Ok(()));
+                run(session, rx, tasks);
+                // Not after a panic, the thread's state is unknown then.
+                shared.poisoned.get().is_none()
             }
-        })
-        .map_err(|e| MnoteError::Failed {
-            message: format!("could not start the engine thread: {e}"),
-        })?;
-    *lock(&shared.join) = Some(join);
+            Err(panic) => {
+                let _ = ready_tx.send(Err(panic_message(&*panic)));
+                false
+            }
+        };
+        let _ = done_tx.send(());
+        reusable
+    }))
+    .map_err(|e| MnoteError::Failed {
+        message: format!("could not start the engine thread: {e}"),
+    })?;
 
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(shared),
@@ -397,6 +507,9 @@ pub(crate) fn spawn(setup: Setup) -> Result<Arc<DocShared>, MnoteError> {
 fn run(mut session: Session, mut rx: mpsc::UnboundedReceiver<Msg>, mut tasks: EngineTaskReceiver) {
     let shared = Arc::clone(&session.shared);
     let mut last_task_frame = Instant::now();
+    // Warm the thread before the first command which may draw. Not at once, so that the first
+    // frames of a new document are not delayed.
+    let mut warmed = false;
     loop {
         // Wait for work. Commands are polled first.
         let (mut msg, mut task) = match block_on(select(rx.next(), tasks.recv())) {
@@ -410,6 +523,10 @@ fn run(mut session: Session, mut rx: mpsc::UnboundedReceiver<Msg>, mut tasks: En
         // Input and commands first.
         let start = Instant::now();
         while let Some(next) = msg.take().or_else(|| rx.next().now_or_never().flatten()) {
+            if !warmed && !matches!(next, Msg::Camera | Msg::Close) {
+                session.guard(|_| warm_thread());
+                warmed = true;
+            }
             // A poisoned document runs nothing but still closes.
             if matches!(next, Msg::Close) {
                 drop_guarded(session, tasks);
@@ -425,7 +542,10 @@ fn run(mut session: Session, mut rx: mpsc::UnboundedReceiver<Msg>, mut tasks: En
         // Then a bounded slice of engine tasks, interrupted by input.
         let start = Instant::now();
         let mut pending_tasks = false;
-        while let Some(next) = task.take().or_else(|| tasks.recv().now_or_never().flatten()) {
+        while let Some(next) = task
+            .take()
+            .or_else(|| tasks.recv().now_or_never().flatten())
+        {
             session.guard(|s| s.handle_task(next));
             if start.elapsed() >= TASK_SLICE {
                 pending_tasks = true;
@@ -435,6 +555,11 @@ fn run(mut session: Session, mut rx: mpsc::UnboundedReceiver<Msg>, mut tasks: En
         if !pending_tasks || last_task_frame.elapsed() >= TASK_FRAME_INTERVAL {
             session.guard(Session::publish);
             last_task_frame = Instant::now();
+        }
+        // The host shows the document and everything in view is rendered: warm up now.
+        if !warmed && session.host_seq > 0 && session.presentation.placeholders.is_empty() {
+            session.guard(|_| warm_thread());
+            warmed = true;
         }
     }
     drop(shared);
@@ -581,6 +706,10 @@ impl Session {
 
     fn handle_task(&mut self, task: EngineTask) {
         let zoomed = matches!(task, EngineTask::Zoom(_));
+        if matches!(task, EngineTask::RenderingFailed { .. }) {
+            self.shared
+                .notify(|d| d.error("a stroke could not be rendered".into()));
+        }
         let (flags, _quit) = self.engine.handle_engine_task(task);
         self.apply(flags);
         // A zoom task which was already queued when the host zoomed again restores the older zoom.
@@ -842,7 +971,8 @@ fn kept_samples(samples: &[MnotePenSample], policy: BacklogPolicy) -> Vec<usize>
     let mut kept = Vec::with_capacity(samples.len());
     let mut next_time = f64::INFINITY;
     for (i, s) in samples.iter().enumerate().rev() {
-        let thinnable = s.phase == MnotePenPhase::Move as u8 || s.phase == MnotePenPhase::Hover as u8;
+        let thinnable =
+            s.phase == MnotePenPhase::Move as u8 || s.phase == MnotePenPhase::Hover as u8;
         let keep = !thinnable
             || i + 1 == samples.len()
             || match policy {

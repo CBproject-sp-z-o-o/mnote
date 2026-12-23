@@ -47,6 +47,12 @@ public final class EngineDocument: Sendable {
         self.events = events
     }
 
+    /// Call once at app start: does the engine's one-time setup in the background, so that the
+    /// first stroke is not slow.
+    public static func prewarm() {
+        _ = EngineCore()
+    }
+
     /// An empty document. See `EngineCore.defaultConfigJson()` for the shape of `configJSON`.
     public convenience init(configJSON: String? = nil) throws {
         let (events, continuation) = AsyncStream.makeStream(of: EngineEvent.self)
