@@ -6,6 +6,7 @@ use crate::Image;
 use crate::strokes::content;
 use p2d::bounding_volume::{Aabb, BoundingVolume};
 use p2d::math::Vector2;
+use piet::RenderContext;
 use rnote_compose::Transformable;
 use rnote_compose::ext::AabbExt;
 use rnote_compose::penpath::{Element, Segment};
@@ -311,6 +312,69 @@ impl BrushStroke {
             .and_then(|i| self.path.segments.get(i))
             .map(|s| s.end())
             .unwrap_or(self.path.start)
+    }
+
+    /// One image of the last segments, drawn in the given chunks. Looks like the images that
+    /// [Self::gen_image_for_last_segments] returned for each chunk, composited over each other
+    /// (multiplied for highlighter strokes).
+    pub(crate) fn gen_image_for_segment_chunks(
+        &self,
+        chunks: &[usize],
+        multiply: bool,
+        image_scale: f64,
+    ) -> anyhow::Result<Image> {
+        let segments = &self.path.segments;
+        let mut first = segments
+            .len()
+            .checked_sub(chunks.iter().sum())
+            .ok_or_else(|| anyhow::anyhow!("chunks are longer than the path"))?;
+
+        let parts = chunks
+            .iter()
+            .map(|&n| {
+                let start = first
+                    .checked_sub(1)
+                    .map_or(self.path.start, |i| segments[i].end());
+                let path =
+                    PenPath::new_w_segments(start, segments[first..first + n].iter().copied());
+                let mut style = self.style.clone();
+                if let Style::Textured(options) = &mut style {
+                    (0..first).for_each(|_| options.advance_seed());
+                }
+                first += n;
+                (path, style)
+            })
+            .collect::<Vec<_>>();
+
+        let bounds = parts
+            .iter()
+            .map(|(path, style)| match style {
+                Style::Textured(options) => path.composed_bounds(options),
+                Style::Smooth(options) => path.composed_bounds(options),
+                Style::Rough(_) => path.bounds(),
+            })
+            .reduce(|a, b| a.merged(&b))
+            .ok_or_else(|| anyhow::anyhow!("no chunks"))?;
+
+        Image::gen_with_cairo(
+            |cairo_cx| {
+                if multiply {
+                    cairo_cx.set_operator(cairo::Operator::Multiply);
+                }
+                for (path, style) in &parts {
+                    let mut piet_cx = piet_cairo::CairoRenderContext::new(cairo_cx);
+                    match style {
+                        Style::Smooth(options) => path.draw_composed(&mut piet_cx, options),
+                        Style::Textured(options) => path.draw_composed(&mut piet_cx, options),
+                        Style::Rough(_) => {}
+                    }
+                    piet_cx.finish().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                }
+                Ok(())
+            },
+            bounds,
+            image_scale,
+        )
     }
 
     pub fn gen_image_for_last_segments(

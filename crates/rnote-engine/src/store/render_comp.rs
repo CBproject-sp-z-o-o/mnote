@@ -1,4 +1,5 @@
 // Imports
+use super::chrono_comp::StrokeLayer;
 use super::{Stroke, StrokeKey, StrokeStore};
 use crate::Drawable;
 use crate::Image;
@@ -9,6 +10,8 @@ use p2d::bounding_volume::{Aabb, BoundingVolume};
 use rnote_compose::ext::AabbExt;
 use rnote_compose::shapes::Shapeable;
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::error;
 
 /// The tolerance where check between scale-factors are considered "equal".
@@ -19,6 +22,10 @@ pub(crate) const RENDER_IMAGE_SCALE_TOLERANCE: f64 = 0.01;
 /// Used when checking rendering for new zooms or a moved viewport.
 /// There is a trade off: a larger value will consume more memory, a smaller value will mean more stuttering on zooms and when moving the view.
 pub const VIEWPORT_EXTENTS_MARGIN_FACTOR: f64 = 0.4;
+
+/// While drawing, this many appended images are merged into one, so that a long stroke does not
+/// leave the host thousands of them to composite.
+const LIVE_TAIL_MAX: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RenderCompState {
@@ -34,19 +41,100 @@ impl Default for RenderCompState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RenderComponent {
     pub(super) state: RenderCompState,
     pub(super) images: Vec<Image>,
+    /// Identifies the content that the running render task was started for. Unique across all
+    /// components, so a result can't be mistaken for the one of another stroke in a reused slot.
+    generation: u64,
+    /// The image scale of the running render task.
+    task_image_scale: f64,
+    /// The number of images when the render task was started. Images appended since then
+    /// are not part of its result.
+    images_at_task_start: usize,
+    /// The segment counts of the last `live_tail.len()` images, which were appended while drawing
+    /// and are not yet merged.
+    live_tail: Vec<usize>,
 }
 
-impl Default for RenderComponent {
-    fn default() -> Self {
-        Self {
-            state: RenderCompState::default(),
-            images: vec![],
-        }
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn same_image_scale(a: f64, b: f64) -> bool {
+    (a - b).abs() < RENDER_IMAGE_SCALE_TOLERANCE
+}
+
+impl RenderComponent {
+    /// The content or the surroundings changed. Running render tasks are now outdated.
+    pub(super) fn set_dirty(&mut self) {
+        self.state = RenderCompState::Dirty;
+        self.generation = next_generation();
     }
+
+    fn clear(&mut self) {
+        self.images = vec![];
+        self.live_tail.clear();
+        self.set_dirty();
+    }
+
+    /// Whether a task for the current content at this scale is already running.
+    fn is_busy_at(&self, image_scale: f64) -> bool {
+        self.state == RenderCompState::BusyRenderingInTask
+            && same_image_scale(self.task_image_scale, image_scale)
+    }
+
+    fn set_images(&mut self, images: GeneratedContentImages) {
+        (self.images, self.state) = match images {
+            GeneratedContentImages::Partial { images, viewport } => {
+                (images, RenderCompState::ForViewport(viewport))
+            }
+            GeneratedContentImages::Full(images) => (images, RenderCompState::Complete),
+        };
+        self.live_tail.clear();
+    }
+
+    fn spawn_task(
+        &mut self,
+        tasks_tx: EngineTaskSender,
+        key: StrokeKey,
+        stroke: Arc<Stroke>,
+        viewport: Aabb,
+        image_scale: f64,
+    ) {
+        self.state = RenderCompState::BusyRenderingInTask;
+        self.generation = next_generation();
+        self.task_image_scale = image_scale;
+        self.images_at_task_start = self.images.len();
+        // Merging must not cross the start of the task.
+        self.live_tail.clear();
+        let generation = self.generation;
+
+        rayon::spawn(move || match stroke.gen_images(viewport, image_scale) {
+            Ok(images) => tasks_tx.send(EngineTask::UpdateStrokeWithImages {
+                key,
+                images,
+                image_scale,
+                generation,
+            }),
+            Err(e) => {
+                error!("Generating images for stroke with key {key:?} failed, Err: {e:?}");
+                tasks_tx.send(EngineTask::RenderingFailed { key, generation });
+            }
+        });
+    }
+}
+
+/// What became of the result of a render task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenderResult {
+    Applied,
+    /// The content changed since the task was started.
+    Outdated,
+    /// The result is for the current content, but the zoom changed. It has to be rendered again.
+    WrongScale,
 }
 
 impl StrokeStore {
@@ -83,16 +171,48 @@ impl StrokeStore {
         self.render_components.get(key).is_some()
     }
 
-    pub(crate) fn render_comp_state(&self, key: StrokeKey) -> Option<RenderCompState> {
-        self.render_components
-            .get(key)
-            .map(|render_comp| render_comp.state)
-    }
-
     pub(crate) fn set_rendering_dirty(&mut self, key: StrokeKey) {
         if let Some(render_comp) = self.render_components.get_mut(key) {
-            render_comp.state = RenderCompState::Dirty;
+            render_comp.set_dirty();
         }
+    }
+
+    /// Handle the result of a render task. `images` is None when rendering failed.
+    pub(crate) fn finish_render_task(
+        &mut self,
+        key: StrokeKey,
+        generation: u64,
+        image_scale: f64,
+        current_image_scale: f64,
+        images: Option<GeneratedContentImages>,
+    ) -> RenderResult {
+        let Some(render_comp) = self.render_components.get_mut(key) else {
+            return RenderResult::Outdated;
+        };
+        if render_comp.generation != generation
+            || render_comp.state != RenderCompState::BusyRenderingInTask
+        {
+            return RenderResult::Outdated;
+        }
+        let Some(images) = images else {
+            // Stays dirty, the next viewport update tries again.
+            render_comp.set_dirty();
+            return RenderResult::Applied;
+        };
+        if !same_image_scale(image_scale, current_image_scale) {
+            render_comp.set_dirty();
+            return RenderResult::WrongScale;
+        }
+        let appended_since = render_comp.images.split_off(
+            render_comp
+                .images_at_task_start
+                .min(render_comp.images.len()),
+        );
+        let live_tail = std::mem::take(&mut render_comp.live_tail);
+        render_comp.set_images(images);
+        render_comp.images.extend(appended_since);
+        render_comp.live_tail = live_tail;
+        RenderResult::Applied
     }
 
     pub(crate) fn set_rendering_dirty_for_strokes(&mut self, keys: &[StrokeKey]) {
@@ -116,24 +236,14 @@ impl StrokeStore {
         if let Some(stroke) = self.stroke_components.get(key)
             && let Some(render_comp) = self.render_components.get_mut(key)
         {
-            if render_comp.state == RenderCompState::BusyRenderingInTask {
-                return;
-            }
-
             let viewport_extended =
                 viewport.extend_by(viewport.extents() * VIEWPORT_EXTENTS_MARGIN_FACTOR);
 
+            // a running task would replace the result with something older
+            render_comp.set_dirty();
             match stroke.gen_images(viewport_extended, image_scale) {
-                Ok(GeneratedContentImages::Partial { images, viewport }) => {
-                    render_comp.images = images;
-                    render_comp.state = RenderCompState::ForViewport(viewport);
-                }
-                Ok(GeneratedContentImages::Full(images)) => {
-                    render_comp.images = images;
-                    render_comp.state = RenderCompState::Complete;
-                }
+                Ok(images) => render_comp.set_images(images),
                 Err(e) => {
-                    render_comp.state = RenderCompState::Dirty;
                     error!("Generating images for stroke with key {key:?} failed, Err: {e:?}");
                 }
             }
@@ -160,34 +270,16 @@ impl StrokeStore {
     ) {
         if let Some(stroke) = self.stroke_components.get(key)
             && let Some(render_comp) = self.render_components.get_mut(key)
+            && !render_comp.is_busy_at(image_scale)
         {
-            if render_comp.state == RenderCompState::BusyRenderingInTask {
-                return;
-            }
-
-            let stroke = stroke.clone();
             let viewport_extended =
                 viewport.extend_by(viewport.extents() * VIEWPORT_EXTENTS_MARGIN_FACTOR);
-
-            // indicates that a task is now started rendering the stroke
-            render_comp.state = RenderCompState::BusyRenderingInTask;
-
-            // Spawn a new thread for image rendering
-            rayon::spawn(
-                move || match stroke.gen_images(viewport_extended, image_scale) {
-                    Ok(images) => {
-                        tasks_tx.send(EngineTask::UpdateStrokeWithImages {
-                            key,
-                            images,
-                            image_scale,
-                        });
-                    }
-                    Err(e) => {
-                        error!(
-                            "Generating images of stroke failed while regenerating stroke rendering, stroke key {key:?} , Err: {e:?}"
-                        );
-                    }
-                },
+            render_comp.spawn_task(
+                tasks_tx,
+                key,
+                Arc::clone(stroke),
+                viewport_extended,
+                image_scale,
             );
         }
     }
@@ -231,8 +323,7 @@ impl StrokeStore {
         // Drop the images of all strokes that are not in view.
         for (key, render_comp) in self.render_components.iter_mut() {
             if !keys.contains(&key) {
-                render_comp.images = vec![];
-                render_comp.state = RenderCompState::Dirty;
+                render_comp.clear();
             }
         }
 
@@ -240,13 +331,14 @@ impl StrokeStore {
             if let Some(stroke) = self.stroke_components.get(key)
                 && let Some(render_comp) = self.render_components.get_mut(key)
             {
-                let tasks_tx = tasks_tx.clone();
-
                 // only check if rerendering is not forced
                 if !force_regenerate {
                     match render_comp.state {
-                        RenderCompState::Complete | RenderCompState::BusyRenderingInTask => {
-                            continue;
+                        RenderCompState::Complete => continue,
+                        RenderCompState::BusyRenderingInTask => {
+                            if render_comp.is_busy_at(image_scale) {
+                                continue;
+                            }
                         }
                         RenderCompState::ForViewport(old_viewport) => {
                             /// This factor is applied on top of the viewport extents margin factor,
@@ -268,26 +360,12 @@ impl StrokeStore {
                     }
                 }
 
-                // indicates that a task has now started to render the stroke
-                render_comp.state = RenderCompState::BusyRenderingInTask;
-                let stroke = stroke.clone();
-
-                // Spawn a new thread for image rendering
-                rayon::spawn(
-                    move || match stroke.gen_images(viewport_extended, image_scale) {
-                        Ok(images) => {
-                            tasks_tx.send(EngineTask::UpdateStrokeWithImages {
-                                key,
-                                images,
-                                image_scale,
-                            });
-                        }
-                        Err(e) => {
-                            error!(
-                                "Generating stroke images failed stroke while regenerating rendering in viewport `{viewport:?}`, stroke key: {key:?}, Err: {e:?}"
-                            );
-                        }
-                    },
+                render_comp.spawn_task(
+                    tasks_tx.clone(),
+                    key,
+                    Arc::clone(stroke),
+                    viewport_extended,
+                    image_scale,
                 );
             }
         }
@@ -296,8 +374,7 @@ impl StrokeStore {
     /// Clear all rendering for all strokes.
     pub(crate) fn clear_rendering(&mut self) {
         for (_key, render_comp) in self.render_components.iter_mut() {
-            render_comp.images = vec![];
-            render_comp.state = RenderCompState::Dirty;
+            render_comp.clear();
         }
     }
 
@@ -322,11 +399,34 @@ impl StrokeStore {
                             // The stroke grows, keep it findable while it is being drawn.
                             self.key_tree.extend_with_key(key, image.rectangle.bounds());
                             render_comp.images.push(image);
+                            render_comp.live_tail.push(n_last_segments);
+
+                            if render_comp.live_tail.len() >= LIVE_TAIL_MAX {
+                                let multiply = self
+                                    .chrono_components
+                                    .get(key)
+                                    .is_some_and(|c| c.layer == StrokeLayer::Highlighter);
+                                match brushstroke.gen_image_for_segment_chunks(
+                                    &render_comp.live_tail,
+                                    multiply,
+                                    image_scale,
+                                ) {
+                                    Ok(merged) => {
+                                        let keep =
+                                            render_comp.images.len() - render_comp.live_tail.len();
+                                        render_comp.images.truncate(keep);
+                                        render_comp.images.push(merged);
+                                    }
+                                    Err(e) => error!("Merging live ink images failed, Err: {e:?}"),
+                                }
+                                render_comp.live_tail.clear();
+                            }
                         }
 
-                        Ok(None) => {}
+                        Ok(None) => render_comp.live_tail.clear(),
                         Err(e) => {
-                            render_comp.state = RenderCompState::Dirty;
+                            render_comp.live_tail.clear();
+                            render_comp.set_dirty();
                             error!(
                                 "Failed to generate image while appending last segments rendering, Err: {e:?}"
                             );
@@ -358,16 +458,8 @@ impl StrokeStore {
         images: GeneratedContentImages,
     ) {
         if let Some(render_comp) = self.render_components.get_mut(key) {
-            match images {
-                GeneratedContentImages::Partial { images, viewport } => {
-                    render_comp.images = images;
-                    render_comp.state = RenderCompState::ForViewport(viewport);
-                }
-                GeneratedContentImages::Full(images) => {
-                    render_comp.images = images;
-                    render_comp.state = RenderCompState::Complete;
-                }
-            }
+            render_comp.generation = next_generation();
+            render_comp.set_images(images);
         }
     }
 
@@ -387,6 +479,7 @@ impl StrokeStore {
                 }
                 | GeneratedContentImages::Full(mut images) => {
                     render_comp.images.append(&mut images);
+                    render_comp.live_tail.clear();
                 }
             }
         }

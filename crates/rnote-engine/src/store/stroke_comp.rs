@@ -146,35 +146,31 @@ impl StrokeStore {
         });
     }
 
+    /// The bounds enclosing all strokes that are not trashed.
+    ///
+    /// Reads the bounds cached in the R-tree, because computing them for every stroke of a large
+    /// document takes longer than a frame, and this runs at every pen up.
+    pub(crate) fn content_bounds(&self) -> Option<Aabb> {
+        self.key_tree
+            .iter()
+            .filter(|&(key, _)| !self.trashed(key).unwrap_or(false))
+            .map(|(_, bounds)| bounds)
+            .reduce(|a, b| a.merged(&b))
+    }
+
     /// Calculate the height needed to fit all strokes.
     pub(crate) fn calc_height(&self) -> f64 {
-        let strokes_iter = self
-            .stroke_keys_unordered()
-            .into_iter()
-            .filter_map(|key| self.stroke_components.get(key));
-
-        let strokes_min_y = strokes_iter
-            .clone()
-            .fold(0.0, |acc, stroke| stroke.bounds().mins[1].min(acc));
-        let strokes_max_y = strokes_iter.fold(0.0, |acc, stroke| stroke.bounds().maxs[1].max(acc));
-
-        strokes_max_y - strokes_min_y
+        self.content_bounds()
+            .map(|b| b.maxs[1].max(0.0) - b.mins[1].min(0.0))
+            .unwrap_or(0.0)
     }
 
     /// Calculate the width needed to fit all strokes.
     #[allow(unused)]
     pub(crate) fn calc_width(&self) -> f64 {
-        let strokes_iter = self
-            .stroke_keys_unordered()
-            .into_iter()
-            .filter_map(|key| self.stroke_components.get(key));
-
-        let strokes_min_x = strokes_iter
-            .clone()
-            .fold(0.0, |acc, stroke| stroke.bounds().mins[0].min(acc));
-        let strokes_max_x = strokes_iter.fold(0.0, |acc, stroke| stroke.bounds().maxs[0].max(acc));
-
-        strokes_max_x - strokes_min_x
+        self.content_bounds()
+            .map(|b| b.maxs[0].max(0.0) - b.mins[0].min(0.0))
+            .unwrap_or(0.0)
     }
 
     /// Generate the enclosing bounds for the given keys.
@@ -236,6 +232,10 @@ impl StrokeStore {
             if let Some(render_comp) = self.render_components.get_mut(key) {
                 for image in render_comp.images.iter_mut() {
                     image.translate(offset);
+                }
+                // A running task renders the old position.
+                if render_comp.state == RenderCompState::BusyRenderingInTask {
+                    render_comp.set_dirty();
                 }
             }
         });
@@ -377,7 +377,7 @@ impl StrokeStore {
     ) {
         keys.iter().for_each(|&key| {
             if let Some(render_comp) = self.render_components.get_mut(key) {
-                render_comp.state = RenderCompState::Dirty;
+                render_comp.set_dirty();
 
                 for image in render_comp.images.iter_mut() {
                     image.rotate(angle, center);
@@ -410,7 +410,7 @@ impl StrokeStore {
     pub(crate) fn scale_strokes_images(&mut self, keys: &[StrokeKey], scale: Vector2) {
         keys.iter().for_each(|&key| {
             if let Some(render_comp) = self.render_components.get_mut(key) {
-                render_comp.state = RenderCompState::Dirty;
+                render_comp.set_dirty();
 
                 for image in render_comp.images.iter_mut() {
                     image.scale(scale);
