@@ -3,6 +3,7 @@ pub mod animation;
 pub mod config;
 pub mod export;
 pub mod import;
+pub mod presentation;
 pub mod rendering;
 pub mod snapshot;
 pub mod strokecontent;
@@ -13,6 +14,7 @@ pub use config::EngineConfig;
 pub use config::EngineConfigShared;
 pub use export::ExportPrefs;
 pub use import::ImportPrefs;
+pub use presentation::{Blend, ImageDraw, ImageId, PagePresentation, Presentation};
 pub use snapshot::EngineSnapshot;
 pub use strokecontent::{LayeredStroke, StrokeContent};
 

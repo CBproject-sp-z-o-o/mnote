@@ -1,5 +1,6 @@
 // Imports
 use crate::Drawable;
+use crate::engine::ImageId;
 use anyhow::Context;
 use core::fmt::Debug;
 use image::ImageReader;
@@ -36,6 +37,9 @@ impl From<ImageMemoryFormat> for piet::ImageFormat {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename = "image")]
 pub struct Image {
+    /// Identifies the pixel data. Not saved.
+    #[serde(skip, default = "ImageId::next")]
+    pub id: ImageId,
     /// The image data.
     ///
     /// Is (de)serialized with base64 encoding.
@@ -70,6 +74,7 @@ impl Debug for Image {
 impl Default for Image {
     fn default() -> Self {
         Self {
+            id: ImageId::next(),
             data: glib::Bytes::from_owned(Vec::new()),
             rectangle: Rectangle::default(),
             pixel_width: 0,
@@ -91,6 +96,7 @@ impl From<image::DynamicImage> for Image {
         );
 
         Self {
+            id: ImageId::next(),
             data,
             rectangle: Rectangle::from_p2d_aabb(bounds),
             pixel_width,
@@ -173,6 +179,7 @@ impl Image {
         let data = surface.data()?.to_vec();
 
         Ok(Image {
+            id: ImageId::next(),
             data: glib::Bytes::from_owned(convert_image_bgra_to_rgba(width, height, data)),
             rectangle: Rectangle::from_p2d_aabb(bounds),
             pixel_width: width,
@@ -280,6 +287,7 @@ impl Image {
             .to_vec();
 
         Ok(Image {
+            id: ImageId::next(),
             data: glib::Bytes::from_owned(convert_image_bgra_to_rgba(
                 width_scaled,
                 height_scaled,

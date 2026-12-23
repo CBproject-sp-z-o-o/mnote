@@ -69,6 +69,13 @@ impl StrokeStore {
         });
     }
 
+    /// The images and rendering state of a stroke.
+    pub(crate) fn rendering(&self, key: StrokeKey) -> Option<(&[Image], RenderCompState)> {
+        self.render_components
+            .get(key)
+            .map(|c| (c.images.as_slice(), c.state))
+    }
+
     /// Ability if rendering is supported.
     #[allow(unused)]
     pub(crate) fn can_render(&self, key: StrokeKey) -> bool {
