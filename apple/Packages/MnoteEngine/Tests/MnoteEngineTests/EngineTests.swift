@@ -41,7 +41,7 @@ private func settledFrame(_ document: EngineDocument, after command: UInt64) asy
 private let camera = MnoteCamera(
     offset_x: 0, offset_y: 0, zoom: 1, scale_factor: 2, width: 800, height: 600)
 
-@Test func drawSaveReopen() async throws {
+@Test(.timeLimit(.minutes(1))) func drawSaveReopen() async throws {
     let document = try EngineDocument()
     document.setCamera(camera)
     let command = drawStroke(document, at: (100, 100))
@@ -73,7 +73,7 @@ private let camera = MnoteCamera(
     #expect(drawStroke(document, at: (0, 0)) == 0)
 }
 
-@Test func reportsEventsAndEndsTheStream() async throws {
+@Test(.timeLimit(.minutes(1))) func reportsEventsAndEndsTheStream() async throws {
     let document = try EngineDocument()
     let events = document.events
     let collected = Task {
@@ -88,7 +88,7 @@ private let camera = MnoteCamera(
         }
         return (frames, states)
     }
-    document.handle.setPenStyle(style: .shaper)
+    _ = document.handle.setPenStyle(style: .shaper)
     let state = try await document.handle.flush()
     #expect(state.penStyle == .shaper)
     document.handle.close()
@@ -97,7 +97,7 @@ private let camera = MnoteCamera(
     #expect(states >= 1)
 }
 
-@Test func errorsAreThrown() async throws {
+@Test(.timeLimit(.minutes(1))) func errorsAreThrown() async throws {
     await #expect(throws: MnoteError.self) {
         try await EngineDocument.open(data: Data([1, 2, 3, 4, 5]))
     }
@@ -106,10 +106,10 @@ private let camera = MnoteCamera(
     }
 }
 
-@Test func textAndClipboard() async throws {
+@Test(.timeLimit(.minutes(1))) func textAndClipboard() async throws {
     let document = try EngineDocument()
-    document.handle.insertText(text: "Zażółć", position: DocPoint(x: 50, y: 50))
-    document.handle.selectAll()
+    _ = document.handle.insertText(text: "Zażółć", position: DocPoint(x: 50, y: 50))
+    _ = document.handle.selectAll()
     let items = try await document.handle.copy()
     #expect(!items.isEmpty)
     try await document.handle.paste(items: items, position: nil)
