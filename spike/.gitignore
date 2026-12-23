@@ -1,0 +1,6 @@
+/render-shim/target/
+/engine-src
+/render-shim/Cargo.lock
+/RenderHost/*.xcodeproj/
+/RenderHost/Info.plist
+/build/

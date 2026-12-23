@@ -1,0 +1,29 @@
+name: RenderHost
+options:
+  bundleIdPrefix: io.github.mnote.spike
+targets:
+  RenderHost:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    deploymentTarget:
+      iOS: "26.0"
+      macOS: "26.0"
+    sources:
+      - Sources
+      # rnote's bundled fonts, registered at launch
+      - path: ../../crates/rnote-engine/data/fonts
+        type: folder
+        buildPhase: resources
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.mnote.spike.RenderHost
+        ARCHS: arm64
+        SWIFT_VERSION: "6.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/RenderHost-Bridging-Header.h
+        CODE_SIGN_IDENTITY: "-"
+        LIBRARY_SEARCH_PATHS[sdk=macosx*]: $(SRCROOT)/../render-shim/target/aarch64-apple-darwin/release
+        LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: $(SRCROOT)/../render-shim/target/aarch64-apple-ios-sim/release

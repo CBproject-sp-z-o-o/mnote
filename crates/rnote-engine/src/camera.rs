@@ -302,23 +302,6 @@ impl Camera {
             * DAffine2::from_scale(Vector2::splat(self.total_zoom()))
     }
 
-    /// The gsk transform for the GTK snapshot function.
-    ///
-    /// GTKs transformations are applied on its coordinate system,
-    /// so we need to reverse the transformation order (translate, then scale).
-    /// To get the inverse, call .invert().
-    #[cfg(feature = "ui")]
-    pub fn transform_for_gtk_snapshot(&self) -> gtk4::gsk::Transform {
-        let total_zoom = self.total_zoom();
-
-        gtk4::gsk::Transform::new()
-            .translate(&gtk4::graphene::Point::new(
-                -self.offset[0] as f32,
-                -self.offset[1] as f32,
-            ))
-            .scale(total_zoom as f32, total_zoom as f32)
-    }
-
     /// Detects if a nudge is needed, meaning: the position is close to an edge of the current viewport.
     pub fn detect_nudge_needed(&self, pos: Vector2) -> Option<NudgeDirection> {
         const NUDGE_VIEWPORT_DIST: f64 = 10.0;

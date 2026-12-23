@@ -15,7 +15,9 @@ pub use trash_comp::TrashComponent;
 
 // Imports
 use self::chrono_comp::StrokeLayer;
+use crate::Document;
 use crate::WidgetFlags;
+use crate::document::Layout;
 use crate::engine::EngineSnapshot;
 use crate::strokes::Stroke;
 use rnote_compose::shapes::Shapeable;
@@ -30,6 +32,31 @@ slotmap::new_key_type! {
     pub struct StrokeKey;
 }
 
+/// The document geometry, as far as undo restores it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DocumentGeometry {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Geometry is only restored while format size and layout are unchanged.
+    pub format_size: p2d::math::Vector2,
+    pub layout: Layout,
+}
+
+impl From<&Document> for DocumentGeometry {
+    fn from(document: &Document) -> Self {
+        Self {
+            x: document.x,
+            y: document.y,
+            width: document.width,
+            height: document.height,
+            format_size: document.config.format.size(),
+            layout: document.config.layout,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename = "history_entry")]
 pub struct HistoryEntry {
@@ -41,6 +68,9 @@ pub struct HistoryEntry {
     pub chrono_components: Arc<SecondaryMap<StrokeKey, Arc<ChronoComponent>>>,
     #[serde(rename = "chrono_counter")]
     pub chrono_counter: u32,
+    /// Only known for entries around page operations. In memory only.
+    #[serde(skip)]
+    pub document_geometry: Option<DocumentGeometry>,
 }
 
 impl Default for HistoryEntry {
@@ -51,6 +81,7 @@ impl Default for HistoryEntry {
             chrono_components: Arc::new(SecondaryMap::new()),
 
             chrono_counter: 0,
+            document_geometry: None,
         }
     }
 }
@@ -168,6 +199,48 @@ impl StrokeStore {
             trash_components: Arc::clone(&self.trash_components),
             chrono_components: Arc::clone(&self.chrono_components),
             chrono_counter: self.chrono_counter,
+            document_geometry: None,
+        }
+    }
+
+    /// Remember the document geometry of the live history entry. Call before changing it.
+    pub(crate) fn stamp_geometry(&mut self, document: &Document) {
+        self.history[self.live_index].document_geometry = Some(document.into());
+    }
+
+    /// Like [Self::record], but also records when only the document geometry changed.
+    pub(crate) fn record_geometry(&mut self, document: &Document) -> WidgetFlags {
+        let mut widget_flags = WidgetFlags::default();
+        let mut current = self.create_history_entry();
+        current.document_geometry = Some(document.into());
+        let live = &self.history[self.live_index];
+
+        if !self.eq_w_history_entry(live) || live.document_geometry != current.document_geometry {
+            self.push_history_entry(current);
+        }
+
+        widget_flags.hide_undo = Some(!self.can_undo());
+        widget_flags.hide_redo = Some(!self.can_redo());
+
+        widget_flags
+    }
+
+    /// The document geometry of the live history entry, if known.
+    pub(crate) fn live_geometry(&self) -> Option<DocumentGeometry> {
+        self.history[self.live_index].document_geometry
+    }
+
+    fn push_history_entry(&mut self, entry: HistoryEntry) {
+        // as soon as the current state is recorded, remove the future
+        self.history.truncate(self.live_index + 1);
+
+        self.history.push_back(entry);
+        self.live_index += 1;
+
+        // truncate history if necessary
+        while self.history.len() > Self::HISTORY_MAX_LEN {
+            self.history.pop_front();
+            self.live_index -= 1;
         }
     }
 
@@ -199,18 +272,7 @@ impl StrokeStore {
             .map(|last| !self.eq_w_history_entry(last))
             .unwrap_or(true)
         {
-            // as soon as the current state is recorded, remove the future
-            self.history.truncate(self.live_index + 1);
-
-            let current = self.create_history_entry();
-            self.history.push_back(current);
-            self.live_index += 1;
-
-            // truncate history if necessary
-            while self.history.len() > Self::HISTORY_MAX_LEN {
-                self.history.pop_front();
-                self.live_index -= 1;
-            }
+            self.push_history_entry(self.create_history_entry());
         } else {
             debug!("State has not changed, no need to record.");
         }
@@ -234,7 +296,8 @@ impl StrokeStore {
             // as soon as the current state is recorded, remove the future
             self.history.truncate(self.live_index + 1);
 
-            let current = self.create_history_entry();
+            let mut current = self.create_history_entry();
+            current.document_geometry = self.history[self.live_index].document_geometry;
             self.history[self.live_index] = current;
         } else {
             debug!("State has not changed, no need to update history with current state.");

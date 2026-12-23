@@ -1,5 +1,6 @@
 // Imports
 use crate::Drawable;
+use crate::engine::ImageId;
 use anyhow::Context;
 use core::fmt::Debug;
 use image::ImageReader;
@@ -24,31 +25,6 @@ impl Default for ImageMemoryFormat {
     }
 }
 
-#[cfg(feature = "ui")]
-impl TryFrom<gtk4::gdk::MemoryFormat> for ImageMemoryFormat {
-    type Error = anyhow::Error;
-    fn try_from(value: gtk4::gdk::MemoryFormat) -> Result<Self, Self::Error> {
-        match value {
-            gtk4::gdk::MemoryFormat::R8g8b8a8Premultiplied => Ok(Self::R8g8b8a8Premultiplied),
-            _ => Err(anyhow::anyhow!(
-                "ImageMemoryFormat try_from() gdk::MemoryFormat failed, unsupported MemoryFormat `{:?}`",
-                value
-            )),
-        }
-    }
-}
-
-#[cfg(feature = "ui")]
-impl From<ImageMemoryFormat> for gtk4::gdk::MemoryFormat {
-    fn from(value: ImageMemoryFormat) -> Self {
-        match value {
-            ImageMemoryFormat::R8g8b8a8Premultiplied => {
-                gtk4::gdk::MemoryFormat::R8g8b8a8Premultiplied
-            }
-        }
-    }
-}
-
 impl From<ImageMemoryFormat> for piet::ImageFormat {
     fn from(value: ImageMemoryFormat) -> Self {
         match value {
@@ -61,6 +37,9 @@ impl From<ImageMemoryFormat> for piet::ImageFormat {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename = "image")]
 pub struct Image {
+    /// Identifies the pixel data. Not saved.
+    #[serde(skip, default = "ImageId::next")]
+    pub id: ImageId,
     /// The image data.
     ///
     /// Is (de)serialized with base64 encoding.
@@ -95,6 +74,7 @@ impl Debug for Image {
 impl Default for Image {
     fn default() -> Self {
         Self {
+            id: ImageId::next(),
             data: glib::Bytes::from_owned(Vec::new()),
             rectangle: Rectangle::default(),
             pixel_width: 0,
@@ -116,6 +96,7 @@ impl From<image::DynamicImage> for Image {
         );
 
         Self {
+            id: ImageId::next(),
             data,
             rectangle: Rectangle::from_p2d_aabb(bounds),
             pixel_width,
@@ -198,6 +179,7 @@ impl Image {
         let data = surface.data()?.to_vec();
 
         Ok(Image {
+            id: ImageId::next(),
             data: glib::Bytes::from_owned(convert_image_bgra_to_rgba(width, height, data)),
             rectangle: Rectangle::from_p2d_aabb(bounds),
             pixel_width: width,
@@ -262,48 +244,6 @@ impl Image {
         Ok(bytes_buf.into_inner())
     }
 
-    #[cfg(feature = "ui")]
-    pub fn to_memtexture(&self) -> Result<gtk4::gdk::MemoryTexture, anyhow::Error> {
-        self.assert_valid()?;
-
-        Ok(gtk4::gdk::MemoryTexture::new(
-            self.pixel_width as i32,
-            self.pixel_height as i32,
-            self.memory_format.into(),
-            &self.data,
-            (self.pixel_width * 4) as usize,
-        ))
-    }
-
-    #[cfg(feature = "ui")]
-    pub fn to_rendernode(&self) -> Result<gtk4::gsk::RenderNode, anyhow::Error> {
-        use crate::ext::GrapheneRectExt;
-        use gtk4::{graphene, gsk, prelude::*};
-
-        self.assert_valid()?;
-
-        let memtexture = self.to_memtexture()?;
-        let texture_node = gsk::TextureNode::new(
-            &memtexture,
-            &graphene::Rect::from_p2d_aabb(self.rectangle.cuboid.local_aabb()),
-        )
-        .upcast();
-        let transform_node = gsk::TransformNode::new(
-            &texture_node,
-            Some(&crate::utils::affine_to_gsk(&self.rectangle.affine)),
-        )
-        .upcast();
-
-        Ok(transform_node)
-    }
-
-    #[cfg(feature = "ui")]
-    pub fn images_to_rendernodes<'a>(
-        images: impl IntoIterator<Item = &'a Self>,
-    ) -> Result<Vec<gtk4::gsk::RenderNode>, anyhow::Error> {
-        images.into_iter().map(|img| img.to_rendernode()).collect()
-    }
-
     /// Generates an image with a provided closure that draws onto a [cairo::Context].
     pub fn gen_with_cairo<F>(
         draw_func: F,
@@ -347,6 +287,7 @@ impl Image {
             .to_vec();
 
         Ok(Image {
+            id: ImageId::next(),
             data: glib::Bytes::from_owned(convert_image_bgra_to_rgba(
                 width_scaled,
                 height_scaled,

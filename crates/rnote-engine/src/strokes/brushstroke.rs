@@ -302,6 +302,17 @@ impl BrushStroke {
             .collect()
     }
 
+    /// The element where the last `n_last_segments` segments begin.
+    fn start_of_last_segments(&self, n_last_segments: usize) -> Element {
+        self.path
+            .segments
+            .len()
+            .checked_sub(n_last_segments + 1)
+            .and_then(|i| self.path.segments.get(i))
+            .map(|s| s.end())
+            .unwrap_or(self.path.start)
+    }
+
     pub fn gen_image_for_last_segments(
         &self,
         n_last_segments: usize,
@@ -311,12 +322,7 @@ impl BrushStroke {
             Style::Smooth(options) => {
                 let path_len = self.path.segments.len();
 
-                let start_el = self
-                    .path
-                    .segments
-                    .get(path_len.saturating_sub(n_last_segments).saturating_sub(1))
-                    .map(|s| s.end())
-                    .unwrap_or(self.path.start);
+                let start_el = self.start_of_last_segments(n_last_segments);
 
                 let range_path = PenPath::new_w_segments(
                     start_el,
@@ -345,12 +351,7 @@ impl BrushStroke {
                     options.advance_seed();
                 });
 
-                let start_el = self
-                    .path
-                    .segments
-                    .get(path_len.saturating_sub(n_last_segments).saturating_sub(1))
-                    .map(|s| s.end())
-                    .unwrap_or(self.path.start);
+                let start_el = self.start_of_last_segments(n_last_segments);
 
                 let range_path = PenPath::new_w_segments(
                     start_el,

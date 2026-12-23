@@ -1,0 +1,19 @@
+[package]
+name = "fixtures"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+flate2 = "1.1"
+# same versions as crates/rnote-engine, so the PDF page is stored as rnote would store it
+hayro = "=0.8.0"
+hayro-svg = "=0.8.0"
+serde_json = "1.0"
+
+[profile.release]
+debug = false
+
+[workspace]
