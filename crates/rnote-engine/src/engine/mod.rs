@@ -359,8 +359,10 @@ impl Engine {
             // Remember the size we leave, for redo.
             self.store.stamp_geometry(&self.document);
         }
+        let content_bottom = self.content_bottom();
         self.store.undo(now)
             | self.restore_document_geometry(changed)
+            | self.fit_restored_content(content_bottom)
             | self.doc_resize_autoexpand()
             | self.current_pen_update_state()
             | self.update_rendering_current_viewport()
@@ -372,11 +374,32 @@ impl Engine {
         if changed {
             self.store.stamp_geometry(&self.document);
         }
+        let content_bottom = self.content_bottom();
         self.store.redo(now)
             | self.restore_document_geometry(changed)
+            | self.fit_restored_content(content_bottom)
             | self.doc_resize_autoexpand()
             | self.current_pen_update_state()
             | self.update_rendering_current_viewport()
+    }
+
+    fn content_bottom(&self) -> f64 {
+        self.store.content_bounds().map_or(0.0, |b| b.maxs[1])
+    }
+
+    /// Fixed size documents don't expand by themselves, so grow them when undo or redo brought back
+    /// content below the last page. It may have been fitted to the remaining content in between.
+    fn fit_restored_content(&mut self, content_bottom_before: f64) -> WidgetFlags {
+        let bottom = self.content_bottom();
+        if self.document.config.layout == Layout::FixedSize
+            && bottom > content_bottom_before
+            && bottom > self.document.y + self.document.height
+        {
+            return self
+                .document
+                .resize_to_fit_content(&self.store, &self.camera);
+        }
+        WidgetFlags::default()
     }
 
     /// Apply the document geometry of the history entry that was just made live.

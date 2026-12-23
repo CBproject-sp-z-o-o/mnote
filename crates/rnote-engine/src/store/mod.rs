@@ -434,3 +434,97 @@ impl StrokeStore {
         widget_flags
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::Engine;
+    use crate::strokes::resize::ImageSizeOption;
+    use crate::strokes::{BrushStroke, Content, Stroke};
+    use p2d::math::Vector2;
+    use rnote_compose::Color;
+    use rnote_compose::penpath::{Element, Segment};
+    use rnote_compose::shapes::Shapeable;
+    use std::time::Instant;
+
+    /// [super::StrokeStore::content_bounds] relies on the R-tree holding the real bounds.
+    fn assert_tree_is_exact(engine: &Engine, after: &str) {
+        let tree = engine.store.key_tree.iter().collect::<Vec<_>>();
+        assert_eq!(
+            tree.len(),
+            engine.store.stroke_components.len(),
+            "{after}: number of strokes"
+        );
+        for (key, bounds) in tree {
+            let real = engine.store.stroke_components[key].bounds();
+            assert_eq!(bounds, real, "{after}");
+        }
+    }
+
+    fn line(y: f64) -> Stroke {
+        let mut stroke =
+            BrushStroke::new(Element::new(Vector2::new(10.0, y), 0.5), Default::default());
+        stroke.extend_w_segments((1..=40).map(|i| Segment::LineTo {
+            end: Element::new(Vector2::new(10.0 + 5.0 * i as f64, y + i as f64), 0.5),
+        }));
+        stroke.update_geometry();
+        Stroke::BrushStroke(stroke)
+    }
+
+    #[test]
+    fn tree_bounds_follow_every_edit() {
+        let mut engine = Engine::default();
+        let _rx = engine.take_engine_tasks_rx().unwrap();
+        let _ = engine.import_generated_content(vec![(line(10.0), None)], false);
+        assert_tree_is_exact(&engine, "insert");
+
+        let keys = engine.store.stroke_keys_unordered();
+        engine
+            .store
+            .translate_strokes(&keys, Vector2::new(3.0, 7.0));
+        assert_tree_is_exact(&engine, "translate");
+        engine
+            .store
+            .rotate_strokes(&keys, 0.7, Vector2::new(50.0, 50.0));
+        assert_tree_is_exact(&engine, "rotate");
+        engine.store.scale_strokes(&keys, Vector2::new(2.0, 0.5));
+        assert_tree_is_exact(&engine, "scale");
+        engine
+            .store
+            .set_stroke_pos(keys[0], Vector2::new(20.0, 30.0));
+        assert_tree_is_exact(&engine, "set position");
+
+        let _ = engine.change_selection_stroke_colors(Color::WHITE);
+        let _ = engine.invert_selection_colors();
+        assert_tree_is_exact(&engine, "colors");
+        let _ = engine.duplicate_selection();
+        assert_tree_is_exact(&engine, "duplicate");
+        let content = engine.store.fetch_stroke_content(&keys);
+        let _ = engine.insert_stroke_content(
+            content,
+            Vector2::new(100.0, 100.0),
+            ImageSizeOption::RespectOriginalSize,
+        );
+        assert_tree_is_exact(&engine, "paste");
+
+        let _ = engine.insert_text("some text".to_string(), Some(Vector2::new(10.0, 300.0)));
+        assert_tree_is_exact(&engine, "text");
+        let _ = engine.text_selection_change_style(|style| style.font_size = 60.0);
+        assert_tree_is_exact(&engine, "text style");
+
+        let target = engine.store.stroke_components[keys[0]].bounds();
+        let (split, _) = engine.store.split_colliding_strokes(
+            p2d::bounding_volume::Aabb::from_half_extents(
+                target.center(),
+                Vector2::new(5.0, target.extents()[1]),
+            ),
+            engine.camera.viewport(),
+        );
+        assert!(!split.is_empty(), "nothing split");
+        assert_tree_is_exact(&engine, "split erase");
+
+        let _ = engine.undo(Instant::now());
+        assert_tree_is_exact(&engine, "undo");
+        let _ = engine.redo(Instant::now());
+        assert_tree_is_exact(&engine, "redo");
+    }
+}
