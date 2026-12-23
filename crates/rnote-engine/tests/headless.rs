@@ -2,9 +2,11 @@
 
 use futures::FutureExt;
 use futures::executor::block_on;
+use parry2d_f64::bounding_volume::BoundingVolume;
 use parry2d_f64::math::Vector2;
 use rnote_compose::builders::PenPathBuilderType;
 use rnote_compose::penpath::{Element, Segment};
+use rnote_compose::shapes::Shapeable;
 use rnote_compose::shapes::{Line, Shape};
 use rnote_compose::{Color, PenEvent};
 use rnote_engine::document::Layout;
@@ -14,7 +16,8 @@ use rnote_engine::engine::{
 };
 use rnote_engine::pens::PenStyle;
 use rnote_engine::pens::pensconfig::brushconfig::BrushStyle;
-use rnote_engine::strokes::{BrushStroke, ShapeStroke, Stroke};
+use rnote_engine::pens::pensconfig::eraserconfig::EraserStyle;
+use rnote_engine::strokes::{BrushStroke, Content, ShapeStroke, Stroke};
 use rnote_engine::{Engine, SelectionCollision};
 use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, Instant};
@@ -486,4 +489,177 @@ fn malformed_gzip_is_an_error() {
     let trailer = bytes.len() - 4;
     bytes[trailer..].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(block_on(EngineSnapshot::load_from_rnote_bytes(bytes)).is_err());
+}
+
+/// The colour a host shows at `p` for the images of one stroke, which composite over each other.
+fn colour_at(presentation: &Presentation, p: Vector2) -> [f64; 4] {
+    let mut out = [0.0; 4];
+    for image in &presentation.images {
+        let [tl, _, br, _] = image.quad;
+        let size = br - tl;
+        let x = ((p.x - tl.x) / size.x * image.width as f64).floor();
+        let y = ((p.y - tl.y) / size.y * image.height as f64).floor();
+        if x < 0.0 || y < 0.0 || x >= image.width as f64 || y >= image.height as f64 {
+            continue;
+        }
+        let i = (y as usize * image.width as usize + x as usize) * 4;
+        let a = image.data[i + 3] as f64 / 255.0;
+        for (c, o) in out.iter_mut().enumerate() {
+            *o = image.data[i + c] as f64 + *o * (1.0 - a);
+        }
+    }
+    // without the opacity, which the live preview of translucent strokes doesn't have yet
+    let a = (out[3] / 255.0).max(f64::EPSILON);
+    [
+        out[0] / a,
+        out[1] / a,
+        out[2] / a,
+        (out[3] > 0.0) as u8 as f64,
+    ]
+}
+
+fn assert_same_colours(a: &[[f64; 4]], b: &[[f64; 4]], what: &str) {
+    for (i, (a, b)) in a.iter().zip(b).enumerate() {
+        assert!(
+            a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2.0),
+            "{what}, sample {i}: {a:?} != {b:?}"
+        );
+    }
+}
+
+#[test]
+fn merging_live_marker_images_keeps_the_colour() {
+    for alpha in [1.0, 0.4] {
+        let (mut engine, mut rx, config) = brush_engine();
+        config.write().pens_config.brush_config.style = BrushStyle::Marker;
+        config
+            .write()
+            .pens_config
+            .brush_config
+            .marker_options
+            .stroke_color = Some(Color::new(1.0, 0.8, 0.0, alpha));
+        let at = |i: u64| Vector2::new(30.0 + 20.0 * i as f64, 100.0);
+        // Inside a single segment, and where two segments overlap.
+        let middles = (0..30)
+            .map(|i| at(i) + Vector2::new(10.0, 0.0))
+            .collect::<Vec<_>>();
+        let joints = (1..30).map(at).collect::<Vec<_>>();
+        let sample = |engine: &Engine, points: &[Vector2]| {
+            let mut presentation = Presentation::default();
+            engine.present(engine.camera.viewport(), &mut presentation);
+            let colours = points
+                .iter()
+                .map(|&p| colour_at(&presentation, p))
+                .collect::<Vec<_>>();
+            (presentation.images.len(), colours)
+        };
+
+        let now = Instant::now();
+        for i in 0..32 {
+            pen(&mut engine, at(i), true, now);
+        }
+        let (count_before, middles_before) = sample(&engine, &middles);
+        let joints_before = sample(&engine, &joints).1;
+        pen(&mut engine, at(32), true, now);
+        let (count_after, middles_after) = sample(&engine, &middles);
+        let joints_after = sample(&engine, &joints).1;
+        assert!(count_after < count_before, "not merged");
+        pen(&mut engine, at(32), false, now);
+        drain(&mut engine, &mut rx);
+        let middles_done = sample(&engine, &middles).1;
+        let joints_done = sample(&engine, &joints).1;
+
+        assert!(middles_done.iter().all(|c| c[3] == 1.0));
+        assert_same_colours(&middles_before, &middles_after, "merge");
+        assert_same_colours(&middles_before, &middles_done, "pen up");
+        assert_same_colours(&joints_before, &joints_after, "merge at joints");
+        assert_same_colours(&joints_after, &joints_done, "pen up at joints");
+    }
+}
+
+#[test]
+fn undoing_an_erase_keeps_the_content_inside_the_page() {
+    for layout in [
+        Layout::FixedSize,
+        Layout::ContinuousVertical,
+        Layout::SemiInfinite,
+        Layout::Infinite,
+    ] {
+        for eraser in [
+            EraserStyle::TrashCollidingStrokes,
+            EraserStyle::SplitCollidingStrokes,
+        ] {
+            let (mut engine, _rx, config) = brush_engine();
+            config.write().pens_config.eraser_config.style = eraser;
+            let _ = engine.set_doc_layout(layout);
+            let page = engine.document.config.format.height();
+            let _ = engine.camera_set_size(Vector2::new(1000.0, page * 4.0));
+
+            // A vertical line reaching into the third page.
+            let shape = |y0: f64, y1: f64| {
+                let mut stroke = BrushStroke::new(
+                    Element::new(Vector2::new(50.0, y0), 0.5),
+                    Default::default(),
+                );
+                stroke.extend_w_segments((1..=50).map(|i| Segment::LineTo {
+                    end: Element::new(Vector2::new(50.0, y0 + (y1 - y0) * i as f64 / 50.0), 0.5),
+                }));
+                stroke.update_geometry();
+                (Stroke::BrushStroke(stroke), None)
+            };
+            let _ = engine.import_generated_content(vec![shape(20.0, page * 2.5)], false);
+            let tall = engine.document.height;
+
+            let _ = engine.change_pen_style(PenStyle::Eraser);
+            let now = Instant::now();
+            let pos = Vector2::new(50.0, page * 0.5);
+            pen(&mut engine, pos, true, now);
+            pen(&mut engine, pos, false, now);
+            // e.g. a settings change fits the document to what is left
+            let _ = engine.doc_resize_to_fit_content();
+            let _ = engine.undo(Instant::now());
+
+            let bounds = engine.document.bounds();
+            for stroke in engine.take_snapshot().stroke_components.values() {
+                assert!(
+                    bounds.contains(&stroke.bounds()),
+                    "{layout:?} {eraser:?}: {:?} outside {bounds:?}, was {tall}",
+                    stroke.bounds()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn split_erasing_shrinks_the_document() {
+    let (mut engine, _rx, config) = brush_engine();
+    config.write().pens_config.eraser_config.style = EraserStyle::SplitCollidingStrokes;
+    let _ = engine.set_doc_layout(Layout::ContinuousVertical);
+    let page = engine.document.config.format.height();
+    let _ = engine.camera_set_size(Vector2::new(1000.0, page * 4.0));
+    let now = Instant::now();
+    for i in 0..=200 {
+        pen(
+            &mut engine,
+            Vector2::new(50.0, 20.0 + 10.0 * i as f64),
+            true,
+            now,
+        );
+    }
+    pen(&mut engine, Vector2::new(50.0, 2020.0), false, now);
+    let tall = engine.document.height;
+
+    let _ = engine.change_pen_style(PenStyle::Eraser);
+    let _ = engine.camera_set_size(Vector2::new(1000.0, page * 4.0));
+    for y in (100..=2030).step_by(10) {
+        pen(&mut engine, Vector2::new(50.0, y as f64), true, now);
+    }
+    pen(&mut engine, Vector2::new(50.0, 2030.0), false, now);
+    let _ = engine.doc_resize_autoexpand();
+    assert!(
+        engine.document.height < tall - 1500.0,
+        "{tall} -> {}",
+        engine.document.height
+    );
 }
