@@ -8,6 +8,7 @@ use crate::strokes::content::GeneratedContentImages;
 use p2d::bounding_volume::{Aabb, BoundingVolume};
 use rnote_compose::ext::AabbExt;
 use rnote_compose::shapes::Shapeable;
+use std::collections::HashSet;
 use tracing::error;
 
 /// The tolerance where check between scale-factors are considered "equal".
@@ -216,23 +217,30 @@ impl StrokeStore {
         viewport: Aabb,
         image_scale: f64,
     ) {
-        let keys = self.render_components.keys().collect::<Vec<StrokeKey>>();
+        let viewport_extended =
+            viewport.extend_by(viewport.extents() * VIEWPORT_EXTENTS_MARGIN_FACTOR);
+
+        // Trashed strokes stay in the tree, so they have to be filtered out.
+        let keys: HashSet<StrokeKey> = self
+            .key_tree
+            .keys_intersecting_bounds(viewport_extended)
+            .into_iter()
+            .filter(|&key| !self.trashed(key).unwrap_or(false))
+            .collect();
+
+        // Drop the images of all strokes that are not in view.
+        for (key, render_comp) in self.render_components.iter_mut() {
+            if !keys.contains(&key) {
+                render_comp.images = vec![];
+                render_comp.state = RenderCompState::Dirty;
+            }
+        }
 
         for key in keys {
             if let Some(stroke) = self.stroke_components.get(key)
                 && let Some(render_comp) = self.render_components.get_mut(key)
             {
                 let tasks_tx = tasks_tx.clone();
-                let stroke_bounds = stroke.bounds();
-                let viewport_extended =
-                    viewport.extend_by(viewport.extents() * VIEWPORT_EXTENTS_MARGIN_FACTOR);
-
-                // skip and clear image buffer if stroke is not in viewport
-                if !viewport_extended.intersects(&stroke_bounds) {
-                    render_comp.images = vec![];
-                    render_comp.state = RenderCompState::Dirty;
-                    continue;
-                }
 
                 // only check if rerendering is not forced
                 if !force_regenerate {
