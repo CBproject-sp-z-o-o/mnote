@@ -4,8 +4,6 @@ use anyhow::Context;
 use geo::line_string;
 use hayro::hayro_syntax;
 use p2d::bounding_volume::Aabb;
-#[cfg(feature = "ui")]
-use p2d::glamx::DAffine2;
 use p2d::math::Vector2;
 use rnote_compose::Color;
 use std::{io::Write, ops::Range};
@@ -67,19 +65,6 @@ pub fn convert_value_dpi(value: f64, current_dpi: f64, target_dpi: f64) -> f64 {
 
 pub fn convert_coord_dpi(coord: Vector2, current_dpi: f64, target_dpi: f64) -> Vector2 {
     (coord / current_dpi) * target_dpi
-}
-
-#[cfg(feature = "ui")]
-pub fn affine_to_gsk(affine: &DAffine2) -> gtk4::gsk::Transform {
-    let array = affine.to_cols_array_2d();
-    gtk4::gsk::Transform::new().matrix(&gtk4::graphene::Matrix::from_2d(
-        array[0][0],
-        array[0][1],
-        array[1][0],
-        array[1][1],
-        array[2][0],
-        array[2][1],
-    ))
 }
 
 /// Convert an [Aabb] to [`geo::Polygon<f64>`]

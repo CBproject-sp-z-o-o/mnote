@@ -15,6 +15,8 @@ pub mod constraints;
 pub mod eventresult;
 /// module for extension traits for foreign types
 pub mod ext;
+/// recording render context for overlays
+pub mod overlay;
 /// module for pen events
 pub mod penevent;
 /// module for pen paths
@@ -36,6 +38,7 @@ pub mod utils;
 pub use color::Color;
 pub use constraints::Constraints;
 pub use eventresult::EventResult;
+pub use overlay::OverlayRecorder;
 pub use penevent::PenEvent;
 pub use penpath::PenPath;
 pub use shapes::Shape;

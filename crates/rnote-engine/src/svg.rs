@@ -238,6 +238,7 @@ impl Svg {
             .to_vec();
 
         Ok(Image {
+            id: crate::engine::ImageId::next(),
             data: glib::Bytes::from_owned(convert_image_bgra_to_rgba(
                 width_scaled,
                 height_scaled,

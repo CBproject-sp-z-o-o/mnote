@@ -1,6 +1,6 @@
 // Imports
 use super::StrokeKey;
-use p2d::bounding_volume::Aabb;
+use p2d::bounding_volume::{Aabb, BoundingVolume};
 use p2d::math::Vector2;
 use rstar::primitives::GeomWithData;
 
@@ -32,6 +32,20 @@ impl KeyTree {
     pub(crate) fn update_with_key(&mut self, key: StrokeKey, new_bounds: Aabb) {
         self.remove_with_key(key);
         self.insert_with_key(key, new_bounds);
+    }
+
+    /// Grow the bounds of the given key to also contain `bounds`.
+    pub(crate) fn extend_with_key(&mut self, key: StrokeKey, bounds: Aabb) {
+        let Some(object) = self.0.iter().find(|&object| object.data == key).cloned() else {
+            return;
+        };
+        let (lower, upper) = (object.geom().lower(), object.geom().upper());
+        let mut merged = Aabb::new(lower.into(), upper.into());
+        merged.merge(&bounds);
+        if merged.mins != lower.into() || merged.maxs != upper.into() {
+            self.0.remove(&object);
+            self.insert_with_key(key, merged);
+        }
     }
 
     /// Return the keys that intersect with the given bounds.

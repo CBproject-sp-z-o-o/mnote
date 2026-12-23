@@ -3,10 +3,10 @@ pub mod animation;
 pub mod config;
 pub mod export;
 pub mod import;
+pub mod presentation;
 pub mod rendering;
 pub mod snapshot;
 pub mod strokecontent;
-pub mod visual_debug;
 
 // Re-exports
 pub use animation::Animation;
@@ -14,6 +14,7 @@ pub use config::EngineConfig;
 pub use config::EngineConfigShared;
 pub use export::ExportPrefs;
 pub use import::ImportPrefs;
+pub use presentation::{Blend, ImageDraw, ImageId, PagePresentation, Presentation};
 pub use snapshot::EngineSnapshot;
 pub use strokecontent::{LayeredStroke, StrokeContent};
 
@@ -52,7 +53,7 @@ pub struct EngineView<'a> {
     pub document: &'a Document,
     pub store: &'a StrokeStore,
     pub camera: &'a Camera,
-    #[cfg(feature = "ui")]
+    #[cfg(feature = "audio")]
     pub audioplayer: &'a Option<crate::AudioPlayer>,
     pub animation: &'a Animation,
 }
@@ -67,7 +68,7 @@ macro_rules! engine_view {
             document: &$engine.document,
             store: &$engine.store,
             camera: &$engine.camera,
-            #[cfg(feature = "ui")]
+            #[cfg(feature = "audio")]
             audioplayer: &$engine.audioplayer,
             animation: &$engine.animation,
         }
@@ -82,7 +83,7 @@ pub struct EngineViewMut<'a> {
     pub document: &'a mut Document,
     pub store: &'a mut StrokeStore,
     pub camera: &'a mut Camera,
-    #[cfg(feature = "ui")]
+    #[cfg(feature = "audio")]
     pub audioplayer: &'a mut Option<crate::AudioPlayer>,
     pub animation: &'a mut Animation,
 }
@@ -97,7 +98,7 @@ macro_rules! engine_view_mut {
             document: &mut $engine.document,
             store: &mut $engine.store,
             camera: &mut $engine.camera,
-            #[cfg(feature = "ui")]
+            #[cfg(feature = "audio")]
             audioplayer: &mut $engine.audioplayer,
             animation: &mut $engine.animation,
         }
@@ -113,7 +114,7 @@ impl EngineViewMut<'_> {
             document: self.document,
             store: self.store,
             camera: self.camera,
-            #[cfg(feature = "ui")]
+            #[cfg(feature = "audio")]
             audioplayer: self.audioplayer,
             animation: self.animation,
         }
@@ -192,7 +193,7 @@ pub struct Engine {
     #[serde(rename = "penholder")]
     pub penholder: PenHolder,
 
-    #[cfg(feature = "ui")]
+    #[cfg(feature = "audio")]
     #[serde(skip)]
     audioplayer: Option<crate::AudioPlayer>,
     #[serde(skip)]
@@ -205,15 +206,9 @@ pub struct Engine {
     // Background rendering
     #[serde(skip)]
     background_tile_image: Option<Image>,
-    #[cfg(feature = "ui")]
-    #[serde(skip)]
-    background_rendernodes: Vec<gtk4::gsk::RenderNode>,
     // Origin indicator rendering
     #[serde(skip)]
     origin_indicator_image: Option<Image>,
-    #[cfg(feature = "ui")]
-    #[serde(skip)]
-    origin_indicator_rendernode: Option<gtk4::gsk::RenderNode>,
 }
 
 impl Default for Engine {
@@ -227,17 +222,13 @@ impl Default for Engine {
             camera: Camera::default(),
             penholder: PenHolder::default(),
 
-            #[cfg(feature = "ui")]
+            #[cfg(feature = "audio")]
             audioplayer: None,
             animation: Animation::default(),
             tasks_tx: EngineTaskSender(tasks_tx),
             tasks_rx: Some(EngineTaskReceiver(tasks_rx)),
             background_tile_image: None,
-            #[cfg(feature = "ui")]
-            background_rendernodes: Vec::default(),
             origin_indicator_image: None,
-            #[cfg(feature = "ui")]
-            origin_indicator_rendernode: None,
         }
     }
 }
@@ -285,7 +276,7 @@ impl Engine {
     pub fn set_pen_sounds(&mut self, pen_sounds: bool, pkg_data_dir: Option<PathBuf>) {
         self.config.write().pen_sounds = pen_sounds;
 
-        #[cfg(feature = "ui")]
+        #[cfg(feature = "audio")]
         {
             if pen_sounds {
                 if let Some(pkg_data_dir) = pkg_data_dir {
@@ -306,7 +297,7 @@ impl Engine {
                 self.audioplayer.take();
             }
         }
-        #[cfg(not(feature = "ui"))]
+        #[cfg(not(feature = "audio"))]
         {
             let _ = pkg_data_dir;
         }
@@ -366,7 +357,9 @@ impl Engine {
 
     /// Undo the latest changes.
     pub fn undo(&mut self, now: Instant) -> WidgetFlags {
+        let changed = self.can_undo();
         self.store.undo(now)
+            | self.restore_document_geometry(changed)
             | self.doc_resize_autoexpand()
             | self.current_pen_update_state()
             | self.update_rendering_current_viewport()
@@ -374,10 +367,29 @@ impl Engine {
 
     /// Redo the latest changes.
     pub fn redo(&mut self, now: Instant) -> WidgetFlags {
+        let changed = self.can_redo();
         self.store.redo(now)
+            | self.restore_document_geometry(changed)
             | self.doc_resize_autoexpand()
             | self.current_pen_update_state()
             | self.update_rendering_current_viewport()
+    }
+
+    /// Apply the document geometry of the history entry that was just made live.
+    fn restore_document_geometry(&mut self, history_moved: bool) -> WidgetFlags {
+        let mut widget_flags = WidgetFlags::default();
+        if history_moved
+            && let Some(geometry) = self.store.live_geometry()
+            && geometry.layout == self.document.config.layout
+            && geometry.format_size == self.document.config.format.size()
+        {
+            self.document.x = geometry.x;
+            self.document.y = geometry.y;
+            self.document.width = geometry.width;
+            self.document.height = geometry.height;
+            widget_flags.resize = true;
+        }
+        widget_flags
     }
 
     pub fn can_undo(&self) -> bool {
@@ -653,8 +665,11 @@ impl Engine {
     /// Document layout must be set to fixed-size.
     pub fn doc_add_page_fixed_size(&mut self) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
+        self.store.stamp_geometry(&self.document);
         if self.document.add_page_fixed_size() {
-            widget_flags |= self.update_rendering_current_viewport();
+            widget_flags |= self.store.record_geometry(&self.document)
+                | self.update_rendering_current_viewport();
+            widget_flags.store_modified = true;
             widget_flags.resize = true;
         }
         widget_flags
@@ -665,6 +680,7 @@ impl Engine {
     /// Document layout must be set to fixed-size.
     pub fn doc_remove_page_fixed_size(&mut self) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
+        self.store.stamp_geometry(&self.document);
         if self.document.remove_page_fixed_size() {
             self.store.set_trashed_keys(
                 &self
@@ -672,7 +688,8 @@ impl Engine {
                     .keys_below_y(self.document.y + self.document.height),
                 true,
             );
-            widget_flags |= self.record(Instant::now()) | self.update_rendering_current_viewport();
+            widget_flags |= self.store.record_geometry(&self.document)
+                | self.update_rendering_current_viewport();
             widget_flags.resize = true;
         }
         widget_flags
