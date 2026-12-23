@@ -1,0 +1,26 @@
+[package]
+name = "mnote-render-shim"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# `../engine-src` is a symlink created by ../run.sh (outside this directory, else cargo adopts it as a member), pointing at $MNOTE_ENGINE
+# (default: build/upstream-ref/main; later M0-B's headless engine checkout).
+rnote-engine = { path = "../engine-src/crates/rnote-engine" }
+anyhow = "1.0"
+futures = "0.3"
+
+# Patches of a path dependency's workspace are not inherited. Keep in sync with its Cargo.toml.
+[patch.crates-io]
+piet = { git = "https://github.com/linebender/piet", rev = "22210f03b8a2b203e2ad5ba9b600ed17f4a9407a" }
+piet-cairo = { git = "https://github.com/linebender/piet", rev = "22210f03b8a2b203e2ad5ba9b600ed17f4a9407a" }
+
+[profile.release]
+debug = false
+
+[workspace]
