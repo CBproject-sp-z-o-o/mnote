@@ -48,6 +48,8 @@
 
         func scriptQuit() { exit(0) }
 
+        func scriptActivate() { controller.mnoteDocument?.checkExternalChange() }
+
         var windowSummary: String { "scenes=\(UIApplication.shared.connectedScenes.count)" }
         func scriptNewTab() {}
         func scriptScreenshot(_ url: URL) throws { throw CocoaError(.featureUnsupported) }

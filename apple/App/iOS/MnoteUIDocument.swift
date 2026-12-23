@@ -99,6 +99,7 @@
             to url: URL, for saveOperation: UIDocument.SaveOperation,
             completionHandler: ((Bool) -> Void)? = nil
         ) {
+            if saveOperation == .forOverwriting { checkExternalChange() }
             guard !isProtected else {
                 Task {
                     await session?.writeDraft()

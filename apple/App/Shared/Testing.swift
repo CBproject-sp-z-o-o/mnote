@@ -15,6 +15,7 @@
         func scriptClose() async throws
         func scriptChoose(_ choice: SaveChoice, copy: URL?) async throws
         func scriptQuit()
+        func scriptActivate()
         var windowSummary: String { get }
         func scriptNewTab()
         func scriptScreenshot(_ url: URL) throws
@@ -195,18 +196,17 @@
             case "clearDrafts":
                 for draft in DraftStore().all() { DraftStore().remove(draft.id) }
             // Another application writes the file: copy one file over another.
-            case "external":
-                let target = url(args[0])
-                let source = url(args[1])
-                // Off the main thread: the coordinator waits for the document, which needs it.
-                try await Task.detached {
-                    var coordinationError: NSError?
-                    let data = try Data(contentsOf: source)
-                    NSFileCoordinator().coordinate(
-                        writingItemAt: target, error: &coordinationError
-                    ) { url in try? data.write(to: url) }
-                    if let coordinationError { throw coordinationError }
-                }.value
+            // Another application writes the file, without file coordination: copy one over another.
+            case "external": try Data(contentsOf: url(args[1])).write(to: url(args[0]))
+            // What becoming the active application does.
+            case "activate": host.scriptActivate()
+            case "clearAutosave":
+                let folder = URL.libraryDirectory.appending(path: "Autosave Information")
+                for file in (try? FileManager.default.contentsOfDirectory(
+                    at: folder, includingPropertiesForKeys: nil)) ?? []
+                {
+                    try? FileManager.default.removeItem(at: file)
+                }
             case "readonly":
                 try FileManager.default.setAttributes(
                     [.posixPermissions: Int(args[1]) == 1 ? 0o500 : 0o700],

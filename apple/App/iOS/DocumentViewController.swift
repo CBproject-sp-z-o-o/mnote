@@ -43,6 +43,9 @@
             NotificationCenter.default.addObserver(
                 self, selector: #selector(saveDrafts),
                 name: UIApplication.willTerminateNotification, object: nil)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(becameActive),
+                name: UIApplication.didBecomeActiveNotification, object: nil)
         }
 
         override func viewDidAppear(_ animated: Bool) {
@@ -64,6 +67,10 @@
                     }
                 #endif
             }
+        }
+
+        @objc private func becameActive() {
+            mnoteDocument?.checkExternalChange()
         }
 
         @objc private func saveDrafts() {

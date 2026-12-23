@@ -124,21 +124,23 @@ test_recovery() {
     launch "new; draw 5; sleep 6; drafts; sleep 100"
     wait_for '^@ drafts'
     kill_app
-    run "report" -mnoteRecover yes
+    run "windows; report; drafts" -mnoteRecover yes
     check "idle: nothing lost" has 'report strokes=5 .*dirty=true'
     fresh
     launch "new; drawFor 50"
     wait_for '^@ drawn 45$' 90
     kill_app
-    run "report" -mnoteRecover yes
+    run "windows; report; drafts" -mnoteRecover yes
     local n
     n=$(sed -n 's/^@ report strokes=\([0-9]*\).*/\1/p' "$out")
+    has 'windows documents=1 ' || [ "$mode" = sim ]
+    check "only the recovered document opens" [ $? -eq 0 ]
     check "drawing without pause, killed after 45 s: ${n:-0} strokes back (at least 15)" [ "${n:-0}" -ge 15 ]
     fresh
     launch "new; saveAs g/s.rnote; draw 4; sleep 5; drafts; sleep 100"
     wait_for '^@ drafts'
     kill_app
-    run "report" -mnoteRecover yes
+    run "windows; report; drafts" -mnoteRecover yes
     check "saved document: unsaved strokes back" has 'report strokes=4 '
     run "clearDrafts; new; draw 2; sleep 5; saveAs g/t.rnote; drafts"
     check "draft removed after a confirmed save" has 'drafts \[\]'
@@ -202,12 +204,12 @@ test_errors() {
 
 test_external() {
     fresh
-    run "new; draw 1; saveAs g/a.rnote; close; new; draw 4; saveAs g/b.rnote; close; \
-open g/a.rnote; external g/a.rnote g/b.rnote; sleep 3; report"
+    run "new; draw 1; saveAs g/a.rnote; close; new; draw 4; saveAs g/b.rnote; close; new; draw 2; saveAs g/c.rnote; close; \
+open g/a.rnote; external g/a.rnote g/b.rnote; activate; sleep 3; report"
     check "clean document reloads an external change" has 'report strokes=4 .*dirty=false'
-    run "open g/a.rnote; draw 1; sleep 1; external g/a.rnote g/b.rnote; sleep 3; hash g; save; sleep 2; hash g; report"
+    run "open g/a.rnote; draw 1; sleep 1; external g/a.rnote g/c.rnote; activate; sleep 3; hash g; save; sleep 2; hash g; report"
     check "dirty document keeps its strokes" has 'report strokes=5 '
-    check "and does not overwrite the other version" [ "$(grep -c "$(hash_of b.rnote) a.rnote" "$out")" -eq 2 ]
+    check "and does not overwrite the other version" [ "$(grep -c "$(hash_of c.rnote) a.rnote" "$out")" -eq 2 ]
 }
 
 test_tabs() {
@@ -217,6 +219,7 @@ test_tabs() {
     check "new tab joins the window" has 'windows documents=2 tabs=2'
 }
 
+run "clearDrafts; clearAutosave" >/dev/null
 for t in ${ONLY:-save_reopen defaults recovery older_file errors external tabs kills}; do
     echo "== $t ($mode)"
     "test_$t"

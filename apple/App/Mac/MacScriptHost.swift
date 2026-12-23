@@ -56,6 +56,8 @@
 
         func scriptQuit() { NSApp.terminate(nil) }
 
+        func scriptActivate() { current?.checkExternalChange() }
+
         private var documentWindows: [NSWindow] {
             NSApp.windows.filter { $0.windowController is EditorWindowController }
         }

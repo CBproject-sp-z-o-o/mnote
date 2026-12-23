@@ -183,15 +183,18 @@
 
         // MARK: Older files
 
+        // Untitled documents are kept by `DraftStore` only: an AppKit autosave of them would be
+        // reopened after a crash beside the recovered draft.
         override var hasUnautosavedChanges: Bool {
-            isProtected ? false : super.hasUnautosavedChanges
+            isProtected || fileURL == nil ? false : super.hasUnautosavedChanges
         }
 
         override func autosave(
             withImplicitCancellability implicitlyCancellable: Bool,
             completionHandler: @escaping ((any Error)?) -> Void
         ) {
-            guard isProtected else {
+            checkExternalChange()
+            guard isProtected || fileURL == nil else {
                 super.autosave(
                     withImplicitCancellability: implicitlyCancellable,
                     completionHandler: completionHandler)
@@ -205,6 +208,9 @@
         }
 
         override func save(_ sender: Any?) {
+            // Another application may have written the file without telling anyone.
+            checkExternalChange()
+            guard !hasConflict else { return }
             guard let session, session.gate.isLocked else { return super.save(sender) }
             session.refresh()
             // Nothing changed: the file stays as it is.
