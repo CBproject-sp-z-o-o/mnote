@@ -357,7 +357,9 @@ impl Engine {
 
     /// Undo the latest changes.
     pub fn undo(&mut self, now: Instant) -> WidgetFlags {
+        let changed = self.can_undo();
         self.store.undo(now)
+            | self.restore_document_geometry(changed)
             | self.doc_resize_autoexpand()
             | self.current_pen_update_state()
             | self.update_rendering_current_viewport()
@@ -365,10 +367,29 @@ impl Engine {
 
     /// Redo the latest changes.
     pub fn redo(&mut self, now: Instant) -> WidgetFlags {
+        let changed = self.can_redo();
         self.store.redo(now)
+            | self.restore_document_geometry(changed)
             | self.doc_resize_autoexpand()
             | self.current_pen_update_state()
             | self.update_rendering_current_viewport()
+    }
+
+    /// Apply the document geometry of the history entry that was just made live.
+    fn restore_document_geometry(&mut self, history_moved: bool) -> WidgetFlags {
+        let mut widget_flags = WidgetFlags::default();
+        if history_moved
+            && let Some(geometry) = self.store.live_geometry()
+            && geometry.layout == self.document.config.layout
+            && geometry.format_size == self.document.config.format.size()
+        {
+            self.document.x = geometry.x;
+            self.document.y = geometry.y;
+            self.document.width = geometry.width;
+            self.document.height = geometry.height;
+            widget_flags.resize = true;
+        }
+        widget_flags
     }
 
     pub fn can_undo(&self) -> bool {
@@ -644,8 +665,11 @@ impl Engine {
     /// Document layout must be set to fixed-size.
     pub fn doc_add_page_fixed_size(&mut self) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
+        self.store.stamp_geometry(&self.document);
         if self.document.add_page_fixed_size() {
-            widget_flags |= self.update_rendering_current_viewport();
+            widget_flags |= self.store.record_geometry(&self.document)
+                | self.update_rendering_current_viewport();
+            widget_flags.store_modified = true;
             widget_flags.resize = true;
         }
         widget_flags
@@ -656,6 +680,7 @@ impl Engine {
     /// Document layout must be set to fixed-size.
     pub fn doc_remove_page_fixed_size(&mut self) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
+        self.store.stamp_geometry(&self.document);
         if self.document.remove_page_fixed_size() {
             self.store.set_trashed_keys(
                 &self
@@ -663,7 +688,8 @@ impl Engine {
                     .keys_below_y(self.document.y + self.document.height),
                 true,
             );
-            widget_flags |= self.record(Instant::now()) | self.update_rendering_current_viewport();
+            widget_flags |= self.store.record_geometry(&self.document)
+                | self.update_rendering_current_viewport();
             widget_flags.resize = true;
         }
         widget_flags

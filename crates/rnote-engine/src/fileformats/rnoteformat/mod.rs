@@ -34,6 +34,9 @@ fn compress_to_gzip(to_compress: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
     Ok(encoder.finish()?)
 }
 
+/// The most memory reserved up front on the word of the gzip size trailer.
+const PREALLOC_MAX: usize = 64 << 20;
+
 /// Decompress from gzip.
 fn decompress_from_gzip(compressed: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
     // Optimization for the gzip format, defined by RFC 1952
@@ -55,7 +58,8 @@ fn decompress_from_gzip(compressed: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
         decompressed_size.copy_from_slice(&compressed[idx_start..]);
         // u32 -> usize to avoid issues on 32-bit architectures
         // also more reasonable since the uncompressed size is given by 4 bytes
-        Vec::with_capacity(u32::from_le_bytes(decompressed_size) as usize)
+        // The trailer is not verified yet, a damaged file can claim up to 4 GiB.
+        Vec::with_capacity((u32::from_le_bytes(decompressed_size) as usize).min(PREALLOC_MAX))
     };
 
     let mut decoder = flate2::read::MultiGzDecoder::new(compressed);
@@ -170,5 +174,20 @@ impl FileFormatSaver for RnoteFile {
         .context("compressing bytes failed.")?;
 
         Ok(compressed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_trailer_does_not_drive_preallocation() {
+        let mut bytes = compress_to_gzip(b"data").unwrap();
+        assert_eq!(decompress_from_gzip(&bytes).unwrap(), b"data");
+        let trailer = bytes.len() - 4;
+        bytes[trailer..].copy_from_slice(&u32::MAX.to_le_bytes());
+        // The wrong size is detected by the decoder.
+        assert!(decompress_from_gzip(&bytes).is_err());
     }
 }
