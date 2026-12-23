@@ -224,14 +224,6 @@ pub struct KeyModifiers {
 }
 
 impl KeyModifiers {
-    pub(crate) fn from_bits(bits: u8) -> Self {
-        Self {
-            shift: bits & 1 != 0,
-            ctrl: bits & 2 != 0,
-            alt: bits & 4 != 0,
-        }
-    }
-
     pub(crate) fn to_engine(self) -> HashSet<ModifierKey> {
         [
             (self.shift, ModifierKey::KeyboardShift),

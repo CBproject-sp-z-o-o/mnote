@@ -3,8 +3,6 @@
 _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MNOTE_ROOT="${MNOTE_ROOT:-$(dirname "$(git -C "$_here" rev-parse --path-format=absolute --git-common-dir)")}"
 _deps="$_here/../../third_party/apple-deps/env.sh"
-# until m0/apple-deps is merged, take the script from its worktree
-[ -f "$_deps" ] || _deps="$MNOTE_ROOT/.worktrees/apple-deps/third_party/apple-deps/env.sh"
 . "$_deps" "$1" || return 1
 export CARGO_BUILD_JOBS=3 CMAKE_BUILD_PARALLEL_LEVEL=3 CMAKE_POLICY_VERSION_MINIMUM=3.5
 export MNOTE_ROOT PREFIX="${PKG_CONFIG_LIBDIR%/lib/pkgconfig}"

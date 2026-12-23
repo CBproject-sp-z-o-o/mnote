@@ -85,7 +85,19 @@ impl From<&Document> for PagePresentation {
     }
 }
 
-/// The current state of the engine, to be drawn in this order: page, images, overlay.
+/// The current state of the engine, to be drawn in this order:
+///
+/// 1. document shadow,
+/// 2. clipped to `page.doc_bounds`: background color, pattern, format borders, then `images`,
+/// 3. the origin indicator, if `page.show_origin_indicator`. Not clipped,
+/// 4. `overlay`.
+///
+/// The origin indicator is drawn by the host, as upstream rnote does: an X (two diagonals) centred on
+/// the document origin (0, 0), with a constant size on screen independent of the zoom. In logical
+/// screen points the diagonals run from (-6.9, -6.9) to (6.9, 6.9) and from (-6.9, 6.9) to
+/// (6.9, -6.9), the line is 1.35 wide with round caps, in opaque sRGB #26A269.
+/// (Upstream draws a 17 x 17 cross with width 1.5 and a 0.75 inset into a 19 x 19 image, which it
+/// then shows in a 17 x 17 square, hence these numbers.)
 #[derive(Debug, Clone)]
 pub struct Presentation {
     pub page: PagePresentation,
