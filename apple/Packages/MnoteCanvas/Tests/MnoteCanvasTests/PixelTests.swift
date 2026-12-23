@@ -205,9 +205,8 @@ import UniformTypeIdentifiers
             try await checkGroup(document, zoom: zoom, name: "highlighter")
         }
 
-        /// The engine merges every 32 live images with `Operator::Multiply`
-        /// (`brushstroke.rs`, `gen_image_for_segment_chunks`), so a long highlighter stroke darkens
-        /// towards red where its own segments overlap. The canvas shows what it is given.
+        /// The engine merges every 32 live images into one, which must not darken the stroke where its
+        /// own segments overlap.
         @Test func longLiveHighlighterStrokeKeepsItsColor() async throws {
             let document = try await highlighted(zoom: 1, steps: 60)
             let frame = try await settled(document, zoom: 1)
@@ -216,9 +215,7 @@ import UniformTypeIdentifiers
                 let d = UnsafeBufferPointer(start: image.data, count: image.len)
                 for i in stride(from: 0, to: d.count, by: 4) where d[i + 3] == 255 && d[i + 1] < 180 { darkened += 1 }
             }
-            withKnownIssue("engine merges highlighter chunks with multiply") {
-                #expect(darkened == 0, "\(darkened) pixels of the stroke images are darker than its color")
-            }
+            #expect(darkened == 0, "\(darkened) pixels of the stroke images are darker than its color")
         }
     }
 

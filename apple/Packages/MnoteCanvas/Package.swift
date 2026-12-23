@@ -10,10 +10,7 @@ let package = Package(
         .target(
             name: "MnoteCanvas",
             dependencies: [.product(name: "MnoteEngine", package: "MnoteEngine")],
-            swiftSettings: [.defaultIsolation(MainActor.self)],
-            // Missing from MnoteEngine's linker settings: glib's resolver in libmnote_ffi needs it.
-            // Remove once MnoteEngine declares it.
-            linkerSettings: [.linkedLibrary("resolv")]
+            swiftSettings: [.defaultIsolation(MainActor.self)]
         ),
         .testTarget(
             name: "MnoteCanvasTests",
