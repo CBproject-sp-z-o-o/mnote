@@ -1,4 +1,5 @@
 #if DEBUG
+    import CryptoKit
     import Foundation
     import MnoteCore
     import MnoteEngine
@@ -13,21 +14,30 @@
         func scriptSave() async throws
         func scriptClose() async throws
         func scriptChoose(_ choice: SaveChoice, copy: URL?) async throws
+        func scriptQuit()
+        var windowSummary: String { get }
+        func scriptNewTab()
+        func scriptScreenshot(_ url: URL) throws
     }
 
     /// Scripted tests inside the app process, so that no test takes over mouse or keyboard.
     ///
-    /// `-mnoteScript <file>` (path inside the container, or relative to its temporary folder):
-    /// one command per line, results are appended to `<file>.out`.
+    /// `-mnoteScript "new; draw 3; report"`: commands separated by semicolons, results are printed
+    /// as lines starting with `@`. Paths are relative to the app's temporary folder, so the test
+    /// script never has to reach into the app's container.
     enum Testing {
-        static var argument: String? { UserDefaults.standard.string(forKey: "mnoteScript") }
+        static var argument: String? {
+            let arguments = ProcessInfo.processInfo.arguments
+            guard let i = arguments.firstIndex(of: "-mnoteScript"), i + 1 < arguments.count
+            else { return nil }
+            return arguments[i + 1]
+        }
         static var isActive: Bool {
             argument != nil || ProcessInfo.processInfo.arguments.contains("-mnoteTesting")
         }
 
         static func url(_ path: String) -> URL {
-            path.hasPrefix("/")
-                ? URL(filePath: path) : URL.temporaryDirectory.appending(path: path)
+            URL.temporaryDirectory.appending(path: path)
         }
 
         /// Strokes through the engine's pen input, as the canvas will send them.
@@ -82,25 +92,20 @@
 
         static func run(_ host: any ScriptHost) {
             guard let argument else { return }
-            let file = url(argument)
-            guard let script = try? String(contentsOf: file, encoding: .utf8) else { return }
-            let out = file.appendingPathExtension("out")
-            try? Data().write(to: out)
             func log(_ line: String) {
-                guard let handle = try? FileHandle(forWritingTo: out) else { return }
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: Data((line + "\n").utf8))
-                try? handle.close()
+                print("@ \(line)")
+                fflush(stdout)
             }
             Task {
-                for line in script.split(separator: "\n") {
+                log("pid \(getpid())")
+                for line in argument.split(separator: ";") {
                     let words = line.split(separator: " ").map(String.init)
-                    guard let command = words.first, !command.hasPrefix("#") else { continue }
+                    guard let command = words.first else { continue }
                     do {
                         try await run(command, Array(words.dropFirst()), host, log)
-                        log("ok \(line)")
+                        log("ok \(command)")
                     } catch {
-                        log("failed \(line): \(error.localizedDescription)")
+                        log("failed \(command): \(error.localizedDescription)")
                     }
                 }
                 log("END")
@@ -140,6 +145,69 @@
                     settings.apply(to: &document)
                 }
             case "useAsDefault": await (try session()).useAsDefault()
+            // The test hands in a file on standard input.
+            case "stdin":
+                try AtomicFile.write(FileHandle.standardInput.readDataToEndOfFile(), to: url(args[0]))
+            // Hashes of all files of a folder.
+            case "hash":
+                let folder = url(args[0])
+                for name in try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+                {
+                    let data = try Data(contentsOf: folder.appending(path: name))
+                    let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    log("hash \(hash.prefix(16)) \(name)")
+                }
+            // One stroke per second, so that the autosave never gets an idle pause.
+            case "drawFor":
+                for n in 1...(Int(args[0]) ?? 1) {
+                    drawStrokes(1, in: try session())
+                    log("drawn \(n)")
+                    try await Task.sleep(for: .seconds(1))
+                }
+            case "resetDefaults": DefaultsStore.shared.reset()
+            case "windows": log("windows \(host.windowSummary)")
+            case "newTab": host.scriptNewTab()
+            case "screenshot": try host.scriptScreenshot(url(args[0]))
+            // Load every .rnote below a folder of the temporary folder.
+            case "verify":
+                let folder = url(args[0])
+                var good = 0
+                var bad: [String] = []
+                for name in try FileManager.default.contentsOfDirectory(atPath: folder.path)
+                where name.hasSuffix(".rnote") {
+                    do {
+                        let data = try Data(contentsOf: folder.appending(path: name))
+                        _ = try await EngineDocument.open(data: data)
+                        good += 1
+                    } catch { bad.append(name) }
+                }
+                for draft in DraftStore().all() {
+                    do {
+                        _ = try await EngineDocument.open(data: draft.data)
+                        good += 1
+                    } catch { bad.append("draft \(draft.info.name)") }
+                }
+                log("verify good=\(good) bad=\(bad)")
+            case "mkdir":
+                try FileManager.default.createDirectory(
+                    at: url(args[0]), withIntermediateDirectories: true)
+            case "remove": try? FileManager.default.removeItem(at: url(args[0]))
+            case "clearDrafts":
+                for draft in DraftStore().all() { DraftStore().remove(draft.id) }
+            // Another application writes the file: copy one file over another.
+            case "external":
+                var coordinationError: NSError?
+                let data = try Data(contentsOf: url(args[1]))
+                NSFileCoordinator().coordinate(
+                    writingItemAt: url(args[0]), error: &coordinationError
+                ) { target in try? data.write(to: target) }
+                if let coordinationError { throw coordinationError }
+            case "readonly":
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: Int(args[1]) == 1 ? 0o500 : 0o700],
+                    ofItemAtPath: url(args[0]).path)
+            case "error": log("error \((try session()).errorMessage ?? "none")")
+            case "quit": host.scriptQuit()
             case "drafts":
                 let drafts = DraftStore().all()
                 log("drafts \(drafts.map { "\($0.info.name):\(strokeCount($0.data))" }.sorted())")

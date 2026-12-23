@@ -46,6 +46,12 @@
             controller.hideEditor()
         }
 
+        func scriptQuit() { exit(0) }
+
+        var windowSummary: String { "scenes=\(UIApplication.shared.connectedScenes.count)" }
+        func scriptNewTab() {}
+        func scriptScreenshot(_ url: URL) throws { throw CocoaError(.featureUnsupported) }
+
         func scriptChoose(_ choice: SaveChoice, copy: URL?) async throws {
             try await need().resolve(choice, copyURL: copy)
         }

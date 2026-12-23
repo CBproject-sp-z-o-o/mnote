@@ -54,6 +54,32 @@
             self.document = nil
         }
 
+        func scriptQuit() { NSApp.terminate(nil) }
+
+        private var documentWindows: [NSWindow] {
+            NSApp.windows.filter { $0.windowController is EditorWindowController }
+        }
+
+        var windowSummary: String {
+            "documents=\(NSDocumentController.shared.documents.count) "
+                + "tabs=\(documentWindows.map { $0.tabbedWindows?.count ?? 1 }.max() ?? 0)"
+        }
+
+        func scriptNewTab() {
+            current?.windowControllers.first?.newWindowForTab(nil)
+            document = NSDocumentController.shared.documents.last as? MnoteDocument
+        }
+
+        /// The window as the app draws it itself: no screen recording permission needed.
+        func scriptScreenshot(_ url: URL) throws {
+            guard let view = try need().windowControllers.first?.window?.contentView?.superview,
+                let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+            else { throw CocoaError(.featureUnsupported) }
+            view.cacheDisplay(in: view.bounds, to: image)
+            try image.representation(using: .png, properties: [:])?.write(to: url)
+            print("@ window \(view.window?.windowNumber ?? 0)")
+        }
+
         func scriptChoose(_ choice: SaveChoice, copy: URL?) async throws {
             let document = try need()
             let done = await withCheckedContinuation { continuation in
