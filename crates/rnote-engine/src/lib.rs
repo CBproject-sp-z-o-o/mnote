@@ -9,7 +9,7 @@
 //! The main entry point is the [Engine] struct.
 
 // Modules
-#[cfg(feature = "ui")]
+#[cfg(feature = "audio")]
 pub mod audioplayer;
 pub mod camera;
 pub mod document;
@@ -29,7 +29,7 @@ pub mod utils;
 pub mod widgetflags;
 
 // Re-exports
-#[cfg(feature = "ui")]
+#[cfg(feature = "audio")]
 pub use audioplayer::AudioPlayer;
 pub use camera::Camera;
 pub use document::Document;

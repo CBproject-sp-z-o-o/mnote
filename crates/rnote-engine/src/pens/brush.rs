@@ -76,7 +76,7 @@ impl PenBehaviour for Brush {
                         .bounds()
                         .loosened(Self::INPUT_OVERSHOOT),
                 ) {
-                    #[cfg(feature = "ui")]
+                    #[cfg(feature = "audio")]
                     {
                         if engine_view.config.pens_config.brush_config.style == BrushStyle::Marker {
                             play_marker_sound(engine_view);
@@ -196,7 +196,7 @@ impl PenBehaviour for Brush {
 
                 let progress = match builder_result.progress {
                     BuilderProgress::InProgress => {
-                        #[cfg(feature = "ui")]
+                        #[cfg(feature = "audio")]
                         {
                             if engine_view.config.pens_config.brush_config.style
                                 != BrushStyle::Marker
@@ -208,7 +208,7 @@ impl PenBehaviour for Brush {
                         PenProgress::InProgress
                     }
                     BuilderProgress::EmitContinue(segments) => {
-                        #[cfg(feature = "ui")]
+                        #[cfg(feature = "audio")]
                         {
                             if engine_view.config.pens_config.brush_config.style
                                 != BrushStyle::Marker
@@ -372,14 +372,14 @@ impl Brush {
     }
 }
 
-#[cfg(feature = "ui")]
+#[cfg(feature = "audio")]
 fn play_marker_sound(engine_view: &mut EngineViewMut) {
     if let Some(audioplayer) = engine_view.audioplayer {
         audioplayer.play_random_marker_sound();
     }
 }
 
-#[cfg(feature = "ui")]
+#[cfg(feature = "audio")]
 fn trigger_brush_sound(engine_view: &mut EngineViewMut) {
     if let Some(audioplayer) = engine_view.audioplayer.as_mut() {
         audioplayer.trigger_random_brush_sound();

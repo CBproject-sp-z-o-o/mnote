@@ -6,7 +6,6 @@ pub mod import;
 pub mod rendering;
 pub mod snapshot;
 pub mod strokecontent;
-pub mod visual_debug;
 
 // Re-exports
 pub use animation::Animation;
@@ -52,7 +51,7 @@ pub struct EngineView<'a> {
     pub document: &'a Document,
     pub store: &'a StrokeStore,
     pub camera: &'a Camera,
-    #[cfg(feature = "ui")]
+    #[cfg(feature = "audio")]
     pub audioplayer: &'a Option<crate::AudioPlayer>,
     pub animation: &'a Animation,
 }
@@ -67,7 +66,7 @@ macro_rules! engine_view {
             document: &$engine.document,
             store: &$engine.store,
             camera: &$engine.camera,
-            #[cfg(feature = "ui")]
+            #[cfg(feature = "audio")]
             audioplayer: &$engine.audioplayer,
             animation: &$engine.animation,
         }
@@ -82,7 +81,7 @@ pub struct EngineViewMut<'a> {
     pub document: &'a mut Document,
     pub store: &'a mut StrokeStore,
     pub camera: &'a mut Camera,
-    #[cfg(feature = "ui")]
+    #[cfg(feature = "audio")]
     pub audioplayer: &'a mut Option<crate::AudioPlayer>,
     pub animation: &'a mut Animation,
 }
@@ -97,7 +96,7 @@ macro_rules! engine_view_mut {
             document: &mut $engine.document,
             store: &mut $engine.store,
             camera: &mut $engine.camera,
-            #[cfg(feature = "ui")]
+            #[cfg(feature = "audio")]
             audioplayer: &mut $engine.audioplayer,
             animation: &mut $engine.animation,
         }
@@ -113,7 +112,7 @@ impl EngineViewMut<'_> {
             document: self.document,
             store: self.store,
             camera: self.camera,
-            #[cfg(feature = "ui")]
+            #[cfg(feature = "audio")]
             audioplayer: self.audioplayer,
             animation: self.animation,
         }
@@ -192,7 +191,7 @@ pub struct Engine {
     #[serde(rename = "penholder")]
     pub penholder: PenHolder,
 
-    #[cfg(feature = "ui")]
+    #[cfg(feature = "audio")]
     #[serde(skip)]
     audioplayer: Option<crate::AudioPlayer>,
     #[serde(skip)]
@@ -205,15 +204,9 @@ pub struct Engine {
     // Background rendering
     #[serde(skip)]
     background_tile_image: Option<Image>,
-    #[cfg(feature = "ui")]
-    #[serde(skip)]
-    background_rendernodes: Vec<gtk4::gsk::RenderNode>,
     // Origin indicator rendering
     #[serde(skip)]
     origin_indicator_image: Option<Image>,
-    #[cfg(feature = "ui")]
-    #[serde(skip)]
-    origin_indicator_rendernode: Option<gtk4::gsk::RenderNode>,
 }
 
 impl Default for Engine {
@@ -227,17 +220,13 @@ impl Default for Engine {
             camera: Camera::default(),
             penholder: PenHolder::default(),
 
-            #[cfg(feature = "ui")]
+            #[cfg(feature = "audio")]
             audioplayer: None,
             animation: Animation::default(),
             tasks_tx: EngineTaskSender(tasks_tx),
             tasks_rx: Some(EngineTaskReceiver(tasks_rx)),
             background_tile_image: None,
-            #[cfg(feature = "ui")]
-            background_rendernodes: Vec::default(),
             origin_indicator_image: None,
-            #[cfg(feature = "ui")]
-            origin_indicator_rendernode: None,
         }
     }
 }
@@ -285,7 +274,7 @@ impl Engine {
     pub fn set_pen_sounds(&mut self, pen_sounds: bool, pkg_data_dir: Option<PathBuf>) {
         self.config.write().pen_sounds = pen_sounds;
 
-        #[cfg(feature = "ui")]
+        #[cfg(feature = "audio")]
         {
             if pen_sounds {
                 if let Some(pkg_data_dir) = pkg_data_dir {
@@ -306,7 +295,7 @@ impl Engine {
                 self.audioplayer.take();
             }
         }
-        #[cfg(not(feature = "ui"))]
+        #[cfg(not(feature = "audio"))]
         {
             let _ = pkg_data_dir;
         }

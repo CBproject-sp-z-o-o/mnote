@@ -971,7 +971,7 @@ impl Typewriter {
     }
 }
 
-#[cfg(feature = "ui")]
+#[cfg(feature = "audio")]
 fn play_sound(
     keyboard_key: Option<rnote_compose::penevent::KeyboardKey>,
     audioplayer: &mut Option<crate::AudioPlayer>,
