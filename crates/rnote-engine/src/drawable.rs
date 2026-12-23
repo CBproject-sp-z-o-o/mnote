@@ -2,6 +2,7 @@
 use crate::engine::EngineView;
 use p2d::bounding_volume::Aabb;
 use piet::RenderContext;
+use rnote_compose::OverlayRecorder;
 
 /// Trait for types that can draw themselves on a [piet::RenderContext].
 pub trait Drawable {
@@ -31,20 +32,6 @@ pub trait DrawableOnDoc {
     /// Draw itself on the document.
     ///
     /// The implementers are expected to save/restore the drawing context.
-    fn draw_on_doc(
-        &self,
-        cx: &mut piet_cairo::CairoRenderContext,
-        engine_view: &EngineView,
-    ) -> anyhow::Result<()>;
-
-    /// Draw itself to a [cairo::Context]
-    fn draw_on_doc_to_cairo(
-        &self,
-        cx: &cairo::Context,
-        engine_view: &EngineView,
-    ) -> anyhow::Result<()> {
-        let mut piet_cx = piet_cairo::CairoRenderContext::new(cx);
-        self.draw_on_doc(&mut piet_cx, engine_view)?;
-        piet_cx.finish().map_err(|e| anyhow::anyhow!("{e:?}"))
-    }
+    fn draw_on_doc(&self, cx: &mut OverlayRecorder, engine_view: &EngineView)
+    -> anyhow::Result<()>;
 }

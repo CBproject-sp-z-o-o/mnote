@@ -138,13 +138,13 @@ impl DrawableOnDoc for Typewriter {
 
     fn draw_on_doc(
         &self,
-        cx: &mut piet_cairo::CairoRenderContext,
+        cx: &mut rnote_compose::OverlayRecorder,
         engine_view: &EngineView,
     ) -> anyhow::Result<()> {
         cx.save().map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let total_zoom = engine_view.camera.total_zoom();
 
-        let draw_text_outline = |cx: &mut piet_cairo::CairoRenderContext, bounds: Aabb| {
+        let draw_text_outline = |cx: &mut rnote_compose::OverlayRecorder, bounds: Aabb| {
             let stroke_width = Self::TEXT_OUTLINE_STROKE_WIDTH / total_zoom;
 
             cx.stroke(
