@@ -319,6 +319,8 @@ impl StrokeStore {
                 Stroke::BrushStroke(brushstroke) => {
                     match brushstroke.gen_image_for_last_segments(n_last_segments, image_scale) {
                         Ok(Some(image)) => {
+                            // The stroke grows, keep it findable while it is being drawn.
+                            self.key_tree.extend_with_key(key, image.rectangle.bounds());
                             render_comp.images.push(image);
                         }
 
