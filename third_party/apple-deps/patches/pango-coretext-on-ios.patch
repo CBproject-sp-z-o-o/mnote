@@ -1,0 +1,108 @@
+diff --git a/meson.build b/meson.build
+index 593bf83..bb013b4 100644
+--- a/meson.build
++++ b/meson.build
+@@ -344,9 +344,16 @@ if xft_dep.found() and fontconfig_dep.found() and freetype_dep.found()
+ endif
+ 
+ has_core_text = false
+-if host_system == 'darwin' and subsystem == 'macos'
++# mnote: the CoreText backend also works on iOS, where CoreText and CoreGraphics
++# are stand-alone frameworks and there is no ApplicationServices.
++apple_ios = host_system == 'darwin' and subsystem.startswith('ios')
++apple_text_modules = apple_ios ? [ 'CoreText', 'CoreGraphics' ] : [ 'ApplicationServices' ]
++
++if host_system == 'darwin' and (subsystem == 'macos' or apple_ios)
+   # for viewer-cocoa.m
+-  add_languages('objc', native : false)
++  if subsystem == 'macos'
++    add_languages('objc', native : false)
++  endif
+ 
+   has_core_text = cc.links('''#include <CoreText/CoreText.h>
+                               int main (void) {
+@@ -354,12 +361,12 @@ if host_system == 'darwin' and subsystem == 'macos'
+                                 return 0;
+                               }''',
+                            name: 'CoreText availability',
+-                           dependencies: dependency('appleframeworks', modules: 'ApplicationServices'))
++                           dependencies: dependency('appleframeworks', modules: apple_text_modules + [ 'CoreFoundation' ]))
+   if has_core_text
+     pango_conf.set('HAVE_CORE_TEXT', 1)
+   endif
+ 
+-  pango_deps += dependency('appleframeworks', modules: [ 'CoreFoundation', 'ApplicationServices' ])
++  pango_deps += dependency('appleframeworks', modules: [ 'CoreFoundation' ] + apple_text_modules)
+ endif
+ 
+ # Check for dwrite_3.h (from more recent Windows SDK or mingw-w64)
+@@ -427,7 +434,7 @@ if cairo_dep.found()
+   cairo_font_backends = [
+     [ 'cairo-ft', cairo_req, 'HAVE_CAIRO_FREETYPE', 'freetype', ],
+     [ 'cairo-win32', cairo_req, 'HAVE_CAIRO_WIN32', 'win32', ],
+-    [ 'cairo-quartz', cairo_req, 'HAVE_CAIRO_QUARTZ', 'quartz', ],
++    [ apple_ios ? 'cairo-quartz-font' : 'cairo-quartz', cairo_req, 'HAVE_CAIRO_QUARTZ', 'quartz', ],
+   ]
+ 
+   if cairo_found_type == 'internal'
+@@ -468,7 +475,7 @@ int main() {
+           endif
+         endif
+       endif
+-      if b[0] == 'cairo-quartz' and not pango_conf.has('HAVE_CORE_TEXT')
++      if b[3] == 'quartz' and not pango_conf.has('HAVE_CORE_TEXT')
+         continue
+       endif
+       pango_conf.set(b[2], 1)
+@@ -566,7 +573,7 @@ root_inc = include_directories('.')
+ pango_inc = include_directories('pango')
+ 
+ subdir('pango')
+-subdir('utils')
++# mnote: only the libraries. The demo programs need Cocoa and a host glib-compile-resources.
+ subdir('tools')
+ subdir('docs')
+ if get_option('build-testsuite')
+diff --git a/pango/meson.build b/pango/meson.build
+index c77d99a..7d947e5 100644
+--- a/pango/meson.build
++++ b/pango/meson.build
+@@ -514,7 +514,7 @@ if cairo_dep.found()
+     pangocairo_deps += libpangowin32_dep
+   endif
+ 
+-  if host_system == 'darwin' and subsystem == 'macos' and pango_font_backends.contains('quartz')
++  if host_system == 'darwin' and (subsystem == 'macos' or apple_ios) and pango_font_backends.contains('quartz')
+     pangocairo_sources += [
+       'pangocoretext.c',
+       'pangocoretext-fontmap.c',
+diff --git a/pango/pangocoretext-fontmap.c b/pango/pangocoretext-fontmap.c
+index 3649d3f..20ce975 100644
+--- a/pango/pangocoretext-fontmap.c
++++ b/pango/pangocoretext-fontmap.c
+@@ -158,10 +158,14 @@ get_real_family (const char *family_name)
+       break;
+     case 's':
+     case 'S':
+-      if (g_ascii_strcasecmp (family_name, "sans") == 0)
++      /* mnote: a document must lay out the same on macOS and iOS. iOS has no
++       * "Times" family, and "sans-serif" (what CSS and piet say) was not an alias.
++       */
++      if (g_ascii_strcasecmp (family_name, "sans") == 0 ||
++          g_ascii_strcasecmp (family_name, "sans-serif") == 0)
+         return "Helvetica";
+       else if (g_ascii_strcasecmp (family_name, "serif") == 0)
+-        return "Times";
++        return "Times New Roman";
+       else if (g_ascii_strcasecmp (family_name, "system-ui") == 0)
+         return ".AppleSystemUIFont";
+       break;
+@@ -1652,7 +1656,7 @@ pango_core_text_font_map_init (PangoCoreTextFontMap *ctfontmap)
+   /* Insert aliases */
+   /* Keep in sync with get_real_family() */
+   gchar* aliases[] = {
+-    "Sans", "Serif", "system-ui", "cursive", "fantasy", "Monospace"
++    "Sans", "Sans-serif", "Serif", "system-ui", "cursive", "fantasy", "Monospace"
+   };
+ 
+   for (int i = 0; i <  G_N_ELEMENTS(aliases); i++)

@@ -1,0 +1,26 @@
+# Filled in by build.sh. Also used for macOS, so all three targets build the same way.
+[binaries]
+c = ['/usr/bin/clang', '-target', '@CLANG_TARGET@', '-isysroot', '@SDK@']
+cpp = ['/usr/bin/clang++', '-target', '@CLANG_TARGET@', '-isysroot', '@SDK@']
+objc = ['/usr/bin/clang', '-target', '@CLANG_TARGET@', '-isysroot', '@SDK@']
+ar = '/usr/bin/ar'
+ranlib = '/usr/bin/ranlib'
+strip = '/usr/bin/strip'
+pkg-config = '@PKG_CONFIG@'
+# code generators from the glib built here, not from Homebrew
+glib-mkenums = '@PREFIX@/bin/glib-mkenums'
+glib-genmarshal = '@PREFIX@/bin/glib-genmarshal'
+# cmake lookups would find Homebrew packages
+cmake = '/usr/bin/false'
+
+[properties]
+pkg_config_libdir = '@PREFIX@/lib/pkgconfig'
+needs_exe_wrapper = @EXE_WRAPPER@
+
+[host_machine]
+system = 'darwin'
+subsystem = '@SUBSYSTEM@'
+kernel = 'xnu'
+cpu_family = 'aarch64'
+cpu = 'arm64'
+endian = 'little'
