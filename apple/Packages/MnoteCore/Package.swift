@@ -8,10 +8,7 @@ let package = Package(
     dependencies: [.package(path: "../MnoteEngine")],
     targets: [
         .target(name: "MnoteCore", dependencies: ["MnoteEngine"]),
-        .testTarget(
-            name: "MnoteCoreTests", dependencies: ["MnoteCore"],
-            // glib in libmnote_ffi needs it; MnoteEngine does not declare it yet.
-            linkerSettings: [.linkedLibrary("resolv")]),
+        .testTarget(name: "MnoteCoreTests", dependencies: ["MnoteCore"]),
     ],
     swiftLanguageModes: [.v6]
 )

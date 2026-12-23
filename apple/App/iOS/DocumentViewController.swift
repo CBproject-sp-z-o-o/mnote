@@ -63,7 +63,7 @@
                         if !FileManager.default.fileExists(atPath: url.path) {
                             try? await Self.createDocument(at: url)
                         }
-                        try? await show(url)
+                        _ = try? await show(url)
                     }
                 #endif
             }
@@ -106,7 +106,7 @@
                 try new.recover(draft)
                 new.updateChangeCount(.done)
             } else {
-                _ = try new.makeSession()
+                try new.makeSession()
             }
             new.onConflict = { [weak self] _ in self?.askAboutConflict() }
             document = new

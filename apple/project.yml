@@ -48,6 +48,7 @@ targets:
         NSSupportsSuddenTermination: false
         NSSupportsAutomaticTermination: false
         UILaunchScreen: {}
+        CADisableMinimumFrameDurationOnPhone: true
         UISupportsDocumentBrowser: true
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true

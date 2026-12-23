@@ -1,6 +1,7 @@
 #if os(macOS)
     import AppKit
     import MnoteCore
+    import MnoteEngine
     import SwiftUI
 
     @main
@@ -23,6 +24,7 @@
 
         func applicationWillFinishLaunching(_ notification: Notification) {
             Fonts.register()
+            EngineDocument.prewarm()
             // Drafts are the one recovery mechanism, so AppKit must not restore windows as well.
             UserDefaults.standard.register(defaults: ["NSQuitAlwaysKeepsWindows": false])
             NSDocumentController.shared.autosavingDelay = 10
