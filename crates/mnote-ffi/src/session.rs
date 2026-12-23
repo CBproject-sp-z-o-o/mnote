@@ -165,19 +165,8 @@ pub(crate) fn prewarm() {
     });
 }
 
-/// Pango loads its font map once per thread, 30 to 60 ms, on the first use.
-// shortcut: replace with `rnote_engine::prewarm()` once the engine has it.
-fn warm_thread() {
-    let _ = piet_cairo::CairoText::new();
-}
-
 fn draw_throwaway_stroke() {
-    // Also the workers, without waiting for them.
-    rayon::spawn_broadcast(|_| {
-        let _pool = AutoreleasePool::new();
-        warm_thread();
-    });
-    warm_thread();
+    rnote_engine::prewarm();
     let mut engine = Engine::default();
     let Some(mut tasks) = engine.take_engine_tasks_rx() else {
         return;
@@ -527,7 +516,7 @@ fn run(mut session: Session, mut rx: mpsc::UnboundedReceiver<Msg>, mut tasks: En
         let start = Instant::now();
         while let Some(next) = msg.take().or_else(|| rx.next().now_or_never().flatten()) {
             if !warmed && !matches!(next, Msg::Camera | Msg::Close) {
-                session.guard(|_| warm_thread());
+                session.guard(|_| rnote_engine::prewarm());
                 warmed = true;
             }
             // A poisoned document runs nothing but still closes.
@@ -561,7 +550,7 @@ fn run(mut session: Session, mut rx: mpsc::UnboundedReceiver<Msg>, mut tasks: En
         }
         // The host shows the document and everything in view is rendered: warm up now.
         if !warmed && session.host_seq > 0 && session.presentation.placeholders.is_empty() {
-            session.guard(|_| warm_thread());
+            session.guard(|_| rnote_engine::prewarm());
             warmed = true;
         }
     }
