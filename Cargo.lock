@@ -2626,6 +2626,7 @@ dependencies = [
  "flate2",
  "futures",
  "glib",
+ "image",
  "kurbo",
  "parry2d-f64",
  "piet",
