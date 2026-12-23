@@ -9,13 +9,13 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
 endobj
 4 0 obj
-<< /Length 262 >>
+<< /Length 255 >>
 stream
 0.9 0.95 1 rg 10 10 280 180 re f
 0.8 0.2 0.2 RG 3 w 20 20 m 100 150 180 10 280 120 c S
 0.2 0.5 0.2 rg 200 130 70 45 re f
 BT /F1 24 Tf 0 0 0 rg 25 160 Td (mnote PDF page) Tj ET
-BT /F1 12 Tf 25 30 Td (The quick brown fox jumps over the lazy dog. 0123456789) Tj ET
+BT /F1 12 Tf 25 30 Td (The quick brown fox jumps over the lazy dog. 123) Tj ET
 endstream
 endobj
 5 0 obj
@@ -28,9 +28,9 @@ xref
 0000000058 00000 n 
 0000000115 00000 n 
 0000000241 00000 n 
-0000000553 00000 n 
+0000000546 00000 n 
 trailer
 << /Size 6 /Root 1 0 R >>
 startxref
-623
+616
 %%EOF
