@@ -27,6 +27,8 @@ struct Arguments {
 struct DemoApp: App {
     @State private var model = DemoModel()
 
+    init() { EngineDocument.prewarm() }
+
     var body: some Scene {
         WindowGroup {
             Group {

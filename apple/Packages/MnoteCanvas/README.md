@@ -4,6 +4,7 @@ The Metal canvas over the engine of `MnoteEngine`: `CanvasView(controller: Canva
 
 The app has to:
 
+- call `EngineDocument.prewarm()` once at start;
 - call `controller.frameReady()` for every `frameReady` engine event, or nothing is redrawn while idle;
 - not set `NSIsTouchNative` on macOS: without it, Sidecar finger touches arrive as scroll and magnify events;
 - set `CADisableMinimumFrameDurationOnPhone` in the iOS Info.plist to reach 120 Hz.
