@@ -4,6 +4,8 @@
 
 // Imports
 use crate::frame::{MnoteCamera, MnoteFrame, MnoteFrameView};
+use crate::session;
+use std::panic::catch_unwind;
 
 /// `MnotePenSample.phase`.
 #[repr(u8)]
@@ -35,6 +37,9 @@ pub enum MnoteModifier {
     Alt = 4,
 }
 
+/// The most samples of one push.
+const MAX_SAMPLES: usize = 4096;
+
 /// One input sample.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -63,8 +68,21 @@ pub struct MnotePenSample {
 /// `samples` must point to `n` samples.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mnote_pen_push(doc: u64, samples: *const MnotePenSample, n: usize) -> u64 {
-    let _ = (doc, samples, n);
-    0
+    if samples.is_null() || n == 0 || n > MAX_SAMPLES {
+        return 0;
+    }
+    catch_unwind(|| {
+        // SAFETY: the caller guarantees `n` samples.
+        let samples = unsafe { std::slice::from_raw_parts(samples, n) };
+        let finite = |s: &MnotePenSample| {
+            [s.time_s, s.x, s.y, s.pressure].iter().all(|v| v.is_finite())
+        };
+        if !samples.iter().all(finite) {
+            return 0;
+        }
+        session::lookup(doc).map_or(0, |d| d.push_pen(samples.to_vec()))
+    })
+    .unwrap_or(0)
 }
 
 /// Set the view. Only the latest value matters. Returns the camera sequence number, or 0.
@@ -73,24 +91,40 @@ pub unsafe extern "C" fn mnote_pen_push(doc: u64, samples: *const MnotePenSample
 /// `camera` must be null or point to a camera.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mnote_camera_set(doc: u64, camera: *const MnoteCamera) -> u64 {
-    let _ = (doc, camera);
-    0
+    catch_unwind(|| {
+        // SAFETY: the caller passes null or a camera.
+        let Some(camera) = (unsafe { camera.as_ref() }) else {
+            return 0;
+        };
+        let c = camera;
+        let values = [c.offset_x, c.offset_y, c.zoom, c.scale_factor, c.width, c.height];
+        if !values.iter().all(|v| v.is_finite()) {
+            return 0;
+        }
+        session::lookup(doc).map_or(0, |d| d.set_camera(*camera))
+    })
+    .unwrap_or(0)
 }
 
 /// Advance animations to the display frame shown at `target_time` (same clock as samples).
 /// Returns the command sequence number, or 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn mnote_tick(doc: u64, target_time: f64) -> u64 {
-    let _ = (doc, target_time);
-    0
+    // The engine's animations are not timed, one tick is one frame.
+    let _ = target_time;
+    catch_unwind(|| session::lookup(doc).map_or(0, |d| d.tick())).unwrap_or(0)
 }
 
 /// The newest frame, or null if there is none newer than `last_seq` or the document is unknown.
 /// Each non-null result must be released exactly once.
 #[unsafe(no_mangle)]
 pub extern "C" fn mnote_frame_acquire(doc: u64, last_seq: u64) -> *mut MnoteFrame {
-    let _ = (doc, last_seq);
-    std::ptr::null_mut()
+    catch_unwind(|| {
+        session::lookup(doc)
+            .and_then(|d| d.acquire_frame(last_seq))
+            .map_or(std::ptr::null_mut(), |f| Box::into_raw(Box::new(MnoteFrame(f))))
+    })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// The frame's contents, valid until release, also after the document is closed.
@@ -111,6 +145,7 @@ pub unsafe extern "C" fn mnote_frame_view(frame: *const MnoteFrame) -> *const Mn
 pub unsafe extern "C" fn mnote_frame_release(frame: *mut MnoteFrame) {
     if !frame.is_null() {
         // SAFETY: created by Box::into_raw in mnote_frame_acquire, released once.
-        drop(unsafe { Box::from_raw(frame) });
+        let frame = unsafe { Box::from_raw(frame) };
+        let _ = catch_unwind(std::panic::AssertUnwindSafe(move || drop(frame)));
     }
 }
