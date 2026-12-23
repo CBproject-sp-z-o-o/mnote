@@ -270,7 +270,7 @@ public final class CanvasController {
             statistics.frames += 1
         }
         let needsMore =
-            commandBuffer == nil || renderer.hasPendingUploads || inertia != nil || animating
+            commandBuffer == nil || renderer.hasPendingUploads || renderer.overlayDeferred || inertia != nil || animating
             || !queue.pending.isEmpty || queue.isDown
         return RenderResult(commandBuffer: commandBuffer, needsMore: needsMore, sampleTimes: times)
     }

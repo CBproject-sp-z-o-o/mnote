@@ -126,10 +126,13 @@ final class DemoModel {
     }
 
     private func bench(_ controller: CanvasController) async throws {
-        controller.resetStatistics()
-        await EventReplayer.replay(.synthetic(strokes: 28), into: controller)
-        try await Task.sleep(for: .seconds(0.5))
-        log("== inking\n" + controller.statistics.summary)
+        // Drawing would drop the selection: with --select only the view moves.
+        if !arguments.has("--select") {
+            controller.resetStatistics()
+            await EventReplayer.replay(.synthetic(strokes: 28), into: controller)
+            try await Task.sleep(for: .seconds(0.5))
+            log("== inking\n" + controller.statistics.summary)
+        }
 
         controller.resetStatistics()
         var cpu = CanvasClock.now()

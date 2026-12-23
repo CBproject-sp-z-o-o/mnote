@@ -1,5 +1,6 @@
 import CoreGraphics
 public import Metal
+import QuartzCore
 import MnoteEngine
 import Synchronization
 import os
@@ -87,7 +88,14 @@ public final class CanvasRenderer {
     private var scratch: [any MTLTexture] = []
     private var overlay = Overlay()
 
+    /// The overlay on screen is from before the view moved: draw again.
+    private(set) var overlayDeferred = false
+
     private struct Overlay {
+        var cost = 0.0
+        var cameraOffset = SIMD2<Double>.zero
+        var cameraZoom = 0.0
+        var cameraMoved = 0.0
         var textures: [(any MTLTexture)?] = Array(repeating: nil, count: maxInFlight)
         var index = 0
         var seq: UInt64 = 0
@@ -599,7 +607,22 @@ public final class CanvasRenderer {
         _ view: MnoteFrameView, camera: CanvasCamera, uniform: inout CameraUniform,
         encoder: any MTLRenderCommandEncoder
     ) {
-        guard view.item_count > 0, let bounds = OverlayRaster.bounds(view) else { return }
+        overlayDeferred = false
+        guard view.item_count > 0 else { return }
+        let now = CACurrentMediaTime()
+        if camera.offset != overlay.cameraOffset || camera.zoom != overlay.cameraZoom {
+            overlay.cameraOffset = camera.offset
+            overlay.cameraZoom = camera.zoom
+            overlay.cameraMoved = now
+        }
+        // A large overlay (thousands of selected strokes) takes tens of milliseconds to rasterize.
+        // While the view moves, the last one is shown where it was in the document.
+        if overlay.cost > 0.004, now - overlay.cameraMoved < 0.15 {
+            overlayDeferred = true
+            drawOverlayTexture(uniform: &uniform, encoder: encoder)
+            return
+        }
+        guard let bounds = OverlayRaster.bounds(view) else { return }
         let viewport = camera.viewport
         let visible = bounds.intersection(viewport)
         guard !visible.isEmpty else { return }
@@ -643,7 +666,12 @@ public final class CanvasRenderer {
             overlay.scale = scale
             overlay.region = region
             overlay.size = size
+            overlay.cost = CACurrentMediaTime() - now
         }
+        drawOverlayTexture(uniform: &uniform, encoder: encoder)
+    }
+
+    private func drawOverlayTexture(uniform: inout CameraUniform, encoder: any MTLRenderCommandEncoder) {
         guard let region = overlay.region, let texture = overlay.textures[overlay.index] else { return }
         let instance = ImageInstance(
             origin: SIMD2<Float>(region.min - anchor), right: [Float(Double(overlay.size.x) / overlay.scale), 0],
