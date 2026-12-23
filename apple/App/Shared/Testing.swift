@@ -196,12 +196,17 @@
                 for draft in DraftStore().all() { DraftStore().remove(draft.id) }
             // Another application writes the file: copy one file over another.
             case "external":
-                var coordinationError: NSError?
-                let data = try Data(contentsOf: url(args[1]))
-                NSFileCoordinator().coordinate(
-                    writingItemAt: url(args[0]), error: &coordinationError
-                ) { target in try? data.write(to: target) }
-                if let coordinationError { throw coordinationError }
+                let target = url(args[0])
+                let source = url(args[1])
+                // Off the main thread: the coordinator waits for the document, which needs it.
+                try await Task.detached {
+                    var coordinationError: NSError?
+                    let data = try Data(contentsOf: source)
+                    NSFileCoordinator().coordinate(
+                        writingItemAt: target, error: &coordinationError
+                    ) { url in try? data.write(to: url) }
+                    if let coordinationError { throw coordinationError }
+                }.value
             case "readonly":
                 try FileManager.default.setAttributes(
                     [.posixPermissions: Int(args[1]) == 1 ? 0o500 : 0o700],

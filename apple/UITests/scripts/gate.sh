@@ -23,6 +23,8 @@ launch() {
     local commands=$1
     shift
     : >"$out"
+    # Never let a recovery question block a run.
+    [[ " $* " == *" -mnoteRecover "* ]] || set -- "$@" -mnoteRecover no
     if [ "$mode" = mac ]; then
         "$target/Contents/MacOS/mnote" -mnoteScript "$commands" "$@" <"${stdin:-/dev/null}" >"$out" 2>"$work/err" &
         pid=$!
