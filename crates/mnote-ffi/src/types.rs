@@ -175,7 +175,9 @@ impl From<ShortcutKey> for EngineShortcutKey {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum EditKey {
     /// A single character, e.g. for shortcuts inside a pen. Only the first scalar is used.
-    Character { value: String },
+    Character {
+        value: String,
+    },
     Backspace,
     Tab,
     Linefeed,
@@ -193,12 +195,9 @@ pub enum EditKey {
 impl From<EditKey> for KeyboardKey {
     fn from(k: EditKey) -> Self {
         match k {
-            EditKey::Character { value } => value
-                .chars()
-                .next()
-                .map_or(Self::Unsupported, |c| {
-                    Self::Unicode(c).filter_convert_unicode_control_chars()
-                }),
+            EditKey::Character { value } => value.chars().next().map_or(Self::Unsupported, |c| {
+                Self::Unicode(c).filter_convert_unicode_control_chars()
+            }),
             EditKey::Backspace => Self::BackSpace,
             EditKey::Tab => Self::HorizontalTab,
             EditKey::Linefeed => Self::Linefeed,
