@@ -159,5 +159,6 @@ fn first_stroke() {
             worst < 8.3,
             "document {document}: {worst:.1} ms is more than a display frame"
         );
+        open_documents.push(doc);
     }
 }
