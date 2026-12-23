@@ -1,6 +1,6 @@
 #!/bin/bash
 # usage: spike/run.sh <mac|ipad> <file.rnote> <out_dir>
-# Env: MNOTE_ENGINE  engine checkout (default build/upstream-ref/main)
+# Env: MNOTE_ENGINE  engine checkout (default: this repository)
 #      SIM_NAME      simulator (default "iPad Pro 13-inch (M5)")
 set -euo pipefail
 [ $# -eq 3 ] || { sed -n 2,4p "$0" >&2; exit 2; }
@@ -18,7 +18,7 @@ case "$platform" in
 esac
 . "$HERE/../tools/upstream-ref/env.sh" "$triple"
 
-engine="${MNOTE_ENGINE:-$MNOTE_ROOT/build/upstream-ref/main}"
+engine="$(cd "${MNOTE_ENGINE:-$HERE/..}" && pwd)"
 shim="$HERE/render-shim"
 if [ "$(readlink "$HERE/engine-src" || true)" != "$engine" ]; then
   ln -sfn "$engine" "$HERE/engine-src"

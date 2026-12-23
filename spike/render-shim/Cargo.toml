@@ -9,8 +9,8 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-# `../engine-src` is a symlink created by ../run.sh (outside this directory, else cargo adopts it as a member), pointing at $MNOTE_ENGINE
-# (default: build/upstream-ref/main; later M0-B's headless engine checkout).
+# `../engine-src` is a symlink made by ../run.sh to $MNOTE_ENGINE (default: this repository).
+# It sits outside this directory, else cargo adopts the engine as a workspace member.
 rnote-engine = { path = "../engine-src/crates/rnote-engine" }
 anyhow = "1.0"
 futures = "0.3"
