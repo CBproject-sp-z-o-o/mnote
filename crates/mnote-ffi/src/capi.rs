@@ -75,7 +75,9 @@ pub unsafe extern "C" fn mnote_pen_push(doc: u64, samples: *const MnotePenSample
         // SAFETY: the caller guarantees `n` samples.
         let samples = unsafe { std::slice::from_raw_parts(samples, n) };
         let finite = |s: &MnotePenSample| {
-            [s.time_s, s.x, s.y, s.pressure].iter().all(|v| v.is_finite())
+            [s.time_s, s.x, s.y, s.pressure]
+                .iter()
+                .all(|v| v.is_finite())
         };
         if !samples.iter().all(finite) {
             return 0;
@@ -97,7 +99,14 @@ pub unsafe extern "C" fn mnote_camera_set(doc: u64, camera: *const MnoteCamera) 
             return 0;
         };
         let c = camera;
-        let values = [c.offset_x, c.offset_y, c.zoom, c.scale_factor, c.width, c.height];
+        let values = [
+            c.offset_x,
+            c.offset_y,
+            c.zoom,
+            c.scale_factor,
+            c.width,
+            c.height,
+        ];
         if !values.iter().all(|v| v.is_finite()) {
             return 0;
         }
@@ -122,7 +131,9 @@ pub extern "C" fn mnote_frame_acquire(doc: u64, last_seq: u64) -> *mut MnoteFram
     catch_unwind(|| {
         session::lookup(doc)
             .and_then(|d| d.acquire_frame(last_seq))
-            .map_or(std::ptr::null_mut(), |f| Box::into_raw(Box::new(MnoteFrame(f))))
+            .map_or(std::ptr::null_mut(), |f| {
+                Box::into_raw(Box::new(MnoteFrame(f)))
+            })
     })
     .unwrap_or(std::ptr::null_mut())
 }

@@ -5,9 +5,7 @@ mod common;
 use common::*;
 use futures::executor::block_on;
 use mnote_ffi::capi::MnotePenPhase::{Down, Up};
-use mnote_ffi::{
-    EditKey, ImportKind, ImportOptions, KeyModifiers, MnoteError, PenStyle, TextAttr,
-};
+use mnote_ffi::{EditKey, ImportKind, ImportOptions, KeyModifiers, MnoteError, PenStyle, TextAttr};
 use rnote_engine::strokes::Stroke;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -115,21 +113,32 @@ fn camera_converts_surface_points() {
     let id = doc.id();
     set_camera(id, (-50.0, -40.0), 2.0, (800.0, 600.0));
     let t = uptime();
-    push(id, &[sample(150.0, 160.0, t, Down), sample(350.0, 260.0, t + 0.1, Up)]);
+    push(
+        id,
+        &[
+            sample(150.0, 160.0, t, Down),
+            sample(350.0, 260.0, t + 0.1, Up),
+        ],
+    );
     block_on(doc.flush()).unwrap();
 
     let snapshot = load(save(&doc));
     let bounds = bounds_of(snapshot.stroke_components.values().next().unwrap());
     // surface = document * zoom - offset
-    assert!((bounds.0 - 50.0).abs() < 10.0 && (bounds.1 - 60.0).abs() < 10.0, "{bounds:?}");
-    assert!((bounds.2 - 150.0).abs() < 10.0 && (bounds.3 - 110.0).abs() < 10.0, "{bounds:?}");
+    assert!(
+        (bounds.0 - 50.0).abs() < 10.0 && (bounds.1 - 60.0).abs() < 10.0,
+        "{bounds:?}"
+    );
+    assert!(
+        (bounds.2 - 150.0).abs() < 10.0 && (bounds.3 - 110.0).abs() < 10.0,
+        "{bounds:?}"
+    );
 
     // A zoom change applies to later input at once, rendering follows.
     let camera_seq = set_camera(id, (0.0, 0.0), 1.0, (800.0, 600.0));
     wait_until("the camera", || {
-        Frame::acquire(id, 0).is_some_and(|f| {
-            f.view().host_camera_seq == camera_seq && f.view().camera.zoom == 1.0
-        })
+        Frame::acquire(id, 0)
+            .is_some_and(|f| f.view().host_camera_seq == camera_seq && f.view().camera.zoom == 1.0)
     });
 }
 
@@ -244,7 +253,9 @@ fn undo_selection_clipboard_import_export() {
     doc.toggle_text_attribute(TextAttr::Underline { on: true });
     block_on(doc.flush()).unwrap();
 
-    assert!(block_on(doc.import(vec![1, 2, 3], ImportKind::Pdf, ImportOptions::default())).is_err());
+    assert!(
+        block_on(doc.import(vec![1, 2, 3], ImportKind::Pdf, ImportOptions::default())).is_err()
+    );
     assert!(
         block_on(mnote_ffi::EngineCore::new().open(
             vec![1, 2, 3, 4, 5],
@@ -287,7 +298,10 @@ fn a_panic_poisons_one_document_only() {
     let (broken, events) = new_document();
     let (healthy, _) = new_document();
     draw_stroke(broken.id(), (100.0, 100.0));
-    let frame = settled_frame(broken.id(), block_on(broken.flush()).unwrap().applied_command);
+    let frame = settled_frame(
+        broken.id(),
+        block_on(broken.flush()).unwrap().applied_command,
+    );
 
     assert!(broken.debug_panic() > 0);
     wait_until("the report", || !events.poisoned.lock().unwrap().is_empty());
@@ -299,7 +313,10 @@ fn a_panic_poisons_one_document_only() {
         block_on(broken.save("x".into())),
         Err(MnoteError::Poisoned { .. })
     ));
-    assert!(matches!(broken.ui_state(), Err(MnoteError::Poisoned { .. })));
+    assert!(matches!(
+        broken.ui_state(),
+        Err(MnoteError::Poisoned { .. })
+    ));
     assert!(frame.checksum() > 0);
     broken.close();
 

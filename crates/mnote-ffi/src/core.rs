@@ -78,17 +78,29 @@ async fn on_worker<T: Send + 'static>(
 /// The version of the engine which wrote these `.rnote` bytes.
 #[uniffi::export]
 pub fn source_format_version(data: Vec<u8>) -> Result<String, MnoteError> {
+    header_version(&data).map_err(load_error)
+}
+
+/// rnote writes the version first, so usually only the start needs to be decompressed.
+fn header_version(data: &[u8]) -> anyhow::Result<String> {
     #[derive(Deserialize)]
     struct Header {
         version: String,
     }
+    let mut start = Vec::new();
+    flate2::read::MultiGzDecoder::new(data)
+        .take(128)
+        .read_to_end(&mut start)?;
+    if let Some(version) = std::str::from_utf8(&start)
+        .unwrap_or_default()
+        .strip_prefix("{\"version\":\"")
+        .and_then(|rest| rest.split_once('"'))
+    {
+        return Ok(version.0.to_string());
+    }
     let mut json = Vec::new();
-    flate2::read::MultiGzDecoder::new(data.as_slice())
-        .read_to_end(&mut json)
-        .map_err(load_error)?;
-    serde_json::from_slice::<Header>(&json)
-        .map(|h| h.version)
-        .map_err(load_error)
+    flate2::read::MultiGzDecoder::new(data).read_to_end(&mut json)?;
+    Ok(serde_json::from_slice::<Header>(&json)?.version)
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -110,7 +122,8 @@ pub struct EngineCore {}
 impl EngineCore {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
-        session::install_rayon_panic_handler();
+        // Make one early, so that the first stroke of the process is not slow.
+        session::prewarm();
         Arc::default()
     }
 
@@ -151,7 +164,7 @@ impl EngineCore {
         let config = parse_config(config_json)?;
         let (snapshot, source_version) = match kind {
             FileKind::Rnote => {
-                let version = source_format_version(data.clone())?;
+                let version = header_version(&data).map_err(load_error)?;
                 let snapshot = EngineSnapshot::load_from_rnote_bytes(data)
                     .await
                     .map_err(load_error)?;
@@ -217,7 +230,10 @@ impl DocumentHandle {
     /// Insert generated strokes, after everything drawn while they were being made.
     async fn insert_generated(
         &self,
-        strokes: Vec<(Stroke, Option<rnote_engine::store::chrono_comp::StrokeLayer>)>,
+        strokes: Vec<(
+            Stroke,
+            Option<rnote_engine::store::chrono_comp::StrokeLayer>,
+        )>,
         adjust_document: bool,
     ) -> Result<(), MnoteError> {
         self.query(move |s| {
@@ -307,12 +323,7 @@ impl DocumentHandle {
 
     pub async fn save(&self, file_name: String) -> Result<SaveResult, MnoteError> {
         let (rx, content_revision) = self
-            .query(move |s| {
-                (
-                    s.engine.save_as_rnote_bytes(file_name),
-                    s.content_revision,
-                )
-            })
+            .query(move |s| (s.engine.save_as_rnote_bytes(file_name), s.content_revision))
             .await?;
         Ok(SaveResult {
             data: worker(rx).await?,
@@ -324,8 +335,7 @@ impl DocumentHandle {
     pub async fn export(&self, spec: ExportSpec) -> Result<Vec<Vec<u8>>, MnoteError> {
         match spec {
             ExportSpec::Document { title, prefs_json } => {
-                let prefs: Option<DocExportPrefs> =
-                    prefs_json.as_deref().map(parse).transpose()?;
+                let prefs: Option<DocExportPrefs> = prefs_json.as_deref().map(parse).transpose()?;
                 let rx = self
                     .query(move |s| s.engine.export_doc(title, prefs))
                     .await?;
@@ -334,13 +344,17 @@ impl DocumentHandle {
             ExportSpec::Pages { prefs_json } => {
                 let prefs: Option<DocPagesExportPrefs> =
                     prefs_json.as_deref().map(parse).transpose()?;
-                let rx = self.query(move |s| s.engine.export_doc_pages(prefs)).await?;
+                let rx = self
+                    .query(move |s| s.engine.export_doc_pages(prefs))
+                    .await?;
                 worker(rx).await
             }
             ExportSpec::Selection { prefs_json } => {
                 let prefs: Option<SelectionExportPrefs> =
                     prefs_json.as_deref().map(parse).transpose()?;
-                let rx = self.query(move |s| s.engine.export_selection(prefs)).await?;
+                let rx = self
+                    .query(move |s| s.engine.export_selection(prefs))
+                    .await?;
                 Ok(worker(rx).await?.into_iter().collect())
             }
         }
@@ -392,10 +406,9 @@ impl DocumentHandle {
                         let pos = match (position, prefs.page_spacing) {
                             (Some(p), _) => Vector2::new(p.x, p.y),
                             // Page by page starts at the left edge of the document.
-                            (None, PdfImportPageSpacing::OnePerDocumentPage) => Vector2::new(
-                                0.0,
-                                s.engine.camera.viewport().mins[1].max(0.0),
-                            ),
+                            (None, PdfImportPageSpacing::OnePerDocumentPage) => {
+                                Vector2::new(0.0, s.engine.camera.viewport().mins[1].max(0.0))
+                            }
                             (None, PdfImportPageSpacing::Continuous) => import_position(s, None),
                         };
                         (
@@ -432,9 +445,7 @@ impl DocumentHandle {
                     )
                 })
                 .await?;
-            return worker(rx)
-                .await?
-                .ok_or_else(|| failed("nothing to draw"));
+            return worker(rx).await?.ok_or_else(|| failed("nothing to draw"));
         };
         let content = self
             .query(move |s| {
@@ -636,8 +647,8 @@ impl DocumentHandle {
         let config: DocumentConfig = parse(&json)?;
         Ok(self.post(move |s| {
             s.engine.document.config = config;
-            let mut flags = s.engine.doc_resize_to_fit_content()
-                | s.engine.background_rendering_regenerate();
+            let mut flags =
+                s.engine.doc_resize_to_fit_content() | s.engine.background_rendering_regenerate();
             flags.store_modified = true;
             flags.refresh_ui = true;
             s.apply(flags);

@@ -259,8 +259,8 @@ fn path_element(el: PathEl) -> MnotePathElement {
         PathEl::ClosePath => (MnotePathVerb::Close, &[]),
     };
     let mut points = [0.0; 6];
-    for (dst, p) in points.chunks_exact_mut(2).zip(pts) {
-        dst.copy_from_slice(&[p.x, p.y]);
+    for (dst, p) in points.as_chunks_mut::<2>().0.iter_mut().zip(pts) {
+        *dst = [p.x, p.y];
     }
     MnotePathElement {
         verb: verb as u32,
@@ -307,8 +307,8 @@ impl FrameData {
             .zip(&image_data)
             .map(|(i, data)| {
                 let mut quad = [0.0; 8];
-                for (dst, v) in quad.chunks_exact_mut(2).zip(i.quad) {
-                    dst.copy_from_slice(&[v[0], v[1]]);
+                for (dst, v) in quad.as_chunks_mut::<2>().0.iter_mut().zip(i.quad) {
+                    *dst = [v[0], v[1]];
                 }
                 MnoteImage {
                     id: i.id.0,
