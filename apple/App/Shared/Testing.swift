@@ -38,14 +38,14 @@
                 let y = 40 + Double((strokeCounter + n) % 40) * 12
                 let now = ProcessInfo.processInfo.systemUptime
                 let samples = (0...20).map { i -> MnotePenSample in
-                    let phase: MnotePenPhase =
-                        i == 0 ? MnotePenPhase_Down : i == 20 ? MnotePenPhase_Up : MnotePenPhase_Move
+                    // MnotePenPhase: down 0, move 1, up 2.
+                    let phase: UInt8 = i == 0 ? 0 : i == 20 ? 2 : 1
                     let x = 40 + Double(i) * 10
                     let wave = sin(Double(i) / 3) * 8
                     return MnotePenSample(
                         time_s: now + Double(i) / 240, x: x, y: y + wave, pressure: 0.5,
-                        tilt_x: 0, tilt_y: 0, phase: UInt8(phase.rawValue),
-                        tool: UInt8(MnoteTool_Pen.rawValue), modifiers: 0)
+                        tilt_x: 0, tilt_y: 0, phase: phase,
+                        tool: 0, modifiers: 0)
                 }
                 engine.push(samples)
             }
