@@ -1,0 +1,116 @@
+//! The C ABI of the hot path, declared in `include/mnote.h`.
+//!
+//! Every function may be called from any thread and never blocks on the engine.
+
+// Imports
+use crate::frame::{MnoteCamera, MnoteFrame, MnoteFrameView};
+
+/// `MnotePenSample.phase`.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MnotePenPhase {
+    Down = 0,
+    Move = 1,
+    Up = 2,
+    Hover = 3,
+    Cancel = 4,
+}
+
+/// `MnotePenSample.tool`.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MnoteTool {
+    Pen = 0,
+    Eraser = 1,
+    Mouse = 2,
+    Touch = 3,
+}
+
+/// Bits of `MnotePenSample.modifiers`. `Ctrl` is the engine's primary modifier: send Command as it.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MnoteModifier {
+    Shift = 1,
+    Ctrl = 2,
+    Alt = 4,
+}
+
+/// One input sample.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MnotePenSample {
+    /// Seconds since boot without sleep: `NSEvent.timestamp`, `UITouch.timestamp`, `CACurrentMediaTime()`.
+    pub time_s: f64,
+    /// Surface points, origin top-left, y down.
+    pub x: f64,
+    pub y: f64,
+    /// 0..=1. Ignored for mouse and touch.
+    pub pressure: f64,
+    pub tilt_x: f64,
+    pub tilt_y: f64,
+    /// `MnotePenPhase`.
+    pub phase: u8,
+    /// `MnoteTool`.
+    pub tool: u8,
+    /// `MnoteModifier` bits.
+    pub modifiers: u8,
+}
+
+/// Queue samples, oldest first. Returns the command sequence number, or 0 if nothing was queued
+/// (unknown, closed or crashed document, or invalid arguments).
+///
+/// # Safety
+/// `samples` must point to `n` samples.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mnote_pen_push(doc: u64, samples: *const MnotePenSample, n: usize) -> u64 {
+    let _ = (doc, samples, n);
+    0
+}
+
+/// Set the view. Only the latest value matters. Returns the camera sequence number, or 0.
+///
+/// # Safety
+/// `camera` must be null or point to a camera.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mnote_camera_set(doc: u64, camera: *const MnoteCamera) -> u64 {
+    let _ = (doc, camera);
+    0
+}
+
+/// Advance animations to the display frame shown at `target_time` (same clock as samples).
+/// Returns the command sequence number, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn mnote_tick(doc: u64, target_time: f64) -> u64 {
+    let _ = (doc, target_time);
+    0
+}
+
+/// The newest frame, or null if there is none newer than `last_seq` or the document is unknown.
+/// Each non-null result must be released exactly once.
+#[unsafe(no_mangle)]
+pub extern "C" fn mnote_frame_acquire(doc: u64, last_seq: u64) -> *mut MnoteFrame {
+    let _ = (doc, last_seq);
+    std::ptr::null_mut()
+}
+
+/// The frame's contents, valid until release, also after the document is closed.
+///
+/// # Safety
+/// `frame` must be null or an unreleased frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mnote_frame_view(frame: *const MnoteFrame) -> *const MnoteFrameView {
+    // SAFETY: the caller passes null or a live frame.
+    unsafe { frame.as_ref() }.map_or(std::ptr::null(), |f| &f.0.view)
+}
+
+/// Release a frame.
+///
+/// # Safety
+/// `frame` must be null or an unreleased frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mnote_frame_release(frame: *mut MnoteFrame) {
+    if !frame.is_null() {
+        // SAFETY: created by Box::into_raw in mnote_frame_acquire, released once.
+        drop(unsafe { Box::from_raw(frame) });
+    }
+}

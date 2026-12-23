@@ -3,6 +3,7 @@ members = [
     "crates/rnote-compose",
     "crates/rnote-engine",
     "crates/rnote-cli",
+    "crates/mnote-ffi",
 ]
 resolver = "2"
 

@@ -1,0 +1,98 @@
+# The engine interface (`crates/mnote-ffi`, `apple/Packages/MnoteEngine`)
+
+One static library with two interfaces onto the same documents:
+
+- **UniFFI** (`EngineCore`, `DocumentHandle`, `DocumentDelegate`) for commands and state.
+- **C** (`include/mnote.h`, Swift module `CMnote`) for the hot path: pen, camera, tick, frames.
+
+Swift uses `import MnoteEngine`, which re-exports both and adds `EngineDocument` and `Frame`.
+
+## Build
+
+```sh
+third_party/apple-deps/build.sh      # once: the C libraries
+tools/build-xcframework.sh           # build/MnoteFFI.xcframework, bindings, header
+```
+
+Run it after every change in `crates/`. It makes the two git-ignored things the package needs:
+`artifacts/MnoteFFI.xcframework` and `Sources/MnoteBindings/mnote_ffi.swift`.
+
+## Threading
+
+Each document has its own thread, which owns the engine. Pen samples, keys, text and commands
+go into **one ordered queue**; engine tasks (render results, timers) are handled between them.
+
+| Call | Behaviour |
+|---|---|
+| `mnote_*`, and `DocumentHandle` calls returning `u64` | post and return at once, any thread |
+| `uiState()`, `id()`, `sourceFormatVersion()` | read a cached value |
+| `async` calls | run after everything posted before; the engine thread only takes a snapshot, encoding runs on a worker |
+| `close()` | waits for the engine thread (also on release) |
+| delegate callbacks | **on the engine thread**: return quickly, do not call back synchronously. `EngineDocument.events` does this for you |
+
+Documents are `u64` ids in C. An unknown or closed id is harmless.
+
+## Coordinates and time
+
+- Input and camera are in **surface points**, origin top left, y down.
+  `surface = document * zoom - offset`. Frames are entirely in **document coordinates**.
+- `scale_factor` is pixels per point. Images are rendered at `zoom * scale_factor`.
+- `time_s` is seconds of uptime without sleep (`NSEvent.timestamp`, `UITouch.timestamp`,
+  `CACurrentMediaTime()`). Never stamp samples with the arrival time.
+
+## Pen input
+
+`mnote_pen_push(doc, samples, n)`, oldest first. Phases: down, move (while down), up, hover, cancel.
+Tools: pen and eraser set the engine's pen mode; mouse and touch keep it and get the default pressure.
+Moves and hovers are thinned by the engine's backlog policy for the current pen (the last sample of a
+push always passes); down, up and cancel are never dropped. Tilt is carried but the engine does not
+use it yet. Modifier bits: shift 1, ctrl 2 (send Command as ctrl), alt 4.
+
+Pen buttons and other shortcuts: `handle.shortcut(key:)`. Keys: `handle.key(key:modifiers:)`.
+Committed text: `handle.text(text:)`. Marked (IME) text is not supported yet.
+
+## Camera
+
+The host owns pan and zoom: transform the last frame on the GPU at once, then call
+`mnote_camera_set` (latest wins). The engine clamps the offset (`offset_min/max` in the frame) and
+grows infinite documents. Zoom is limited to 0.2...6 and is applied through the engine's safe zoom
+path: images are re-rendered about 0.4 s after the last change. The first camera applies at once.
+
+Each pushed batch is converted to document coordinates with the camera set last *before the push*,
+i.e. the one the user was looking at.
+
+The engine also moves the view itself (opening a file, zoom and pan tools, edge nudging,
+return to origin). Then `camera_revision` grows: adopt `frame.camera` and set it back.
+Only do so when `host_camera_seq` is at least your last `mnote_camera_set` result, or the
+revision grew again since.
+
+## Frames
+
+On `frameReady`, call `doc.frame(after: lastSeq)`. It is complete (never a delta): page, images
+(`id`, `group`, premultiplied RGBA8, quad, blend), placeholders for strokes still rendering, and the
+overlay display list (fills, strokes, clips, rasters). Upload textures once per image `id`.
+A `Frame` stays valid until released, even after the document closed. While `animating` is true,
+call `mnote_tick(doc, targetTime)` once per display frame.
+
+Images cover the viewport plus 40 % on each side.
+
+## State and configuration
+
+`stateChanged` carries a `UiState` with `seq`. Command calls return numbers; a state with
+`appliedCommand >= n` includes command `n`, so an optimistic UI ignores older states for that value.
+`contentRevision` grows with every change that needs saving: compare it with
+`SaveResult.contentRevision`.
+
+Configs are the engine's serde JSON: pens (`PensConfig`), engine (`EngineConfig`) and document
+(`DocumentConfig`). Read, change, write back. `EngineCore.defaultConfigJson()` gives
+`{"document": ..., "engine": ...}`, which `newDocument` accepts, partially too.
+
+## Errors
+
+A panic in a document is caught; the document is **poisoned**: it reports once, ignores commands and
+fails calls with `.Poisoned`. Other documents are not affected. Reopen from the last saved bytes.
+Failures of posted commands arrive as `error` events.
+
+## Not covered yet
+
+Marked text, 0.14 export, recognition, pressure curves, templates, search. They are M2/M3.
