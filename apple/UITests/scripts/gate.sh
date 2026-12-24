@@ -447,6 +447,16 @@ test_disk_full() {
     hdiutil detach -quiet -force "$volume"
 }
 
+test_xopp() {
+    fresh
+    # A Xournal++ page with two strokes.
+    echo "H4sIAAAAAAACA32Q3W6DMAyF7/sUkXdZKZAUKEiEvsZuMwgQNY1RCFt5+yXAfrSLWbIs2zmfTlzfng9D3pWbNVoBjKZAZi9tJw1aJcAi3JpT/cTFWWlI65T06AQcg2kijHJ6AdJro74xGQSN196o5nV/eD6TDtvloayvk31zqic5KPKhOz8KyKuc8mueVywNFkalh9ELKDNGy7K6FlmYBsWbbO+Dw8V2xK9T8Dej0R2QFk109dIfET+xmrA32qoOkiA1clUu1Nk7vCviEY2ASdkfcbpFFB+eGM0YNMEQ2TIPyVPCj57H/pLWyU78F933f9Cc8mJHb7gy1Igutv4XMvmyncRjxXpcvjl9Ao4bnKe7AQAA" |
+        base64 -d >"$work/x.xopp"
+    put "$work/x.xopp" g/x.xopp
+    run "open g/x.xopp; report"
+    check "a Xournal++ file opens with its two strokes" has 'report strokes=2 '
+}
+
 test_tabs() {
     [ "$mode" = mac ] || return 0
     fresh
@@ -455,7 +465,7 @@ test_tabs() {
 }
 
 run "clearDrafts; clearAutosave" >/dev/null
-for t in ${ONLY:-save_reopen defaults recovery older_file errors external coordinated closing drafts quit document_commands two_windows crash disk_full tabs kills}; do
+for t in ${ONLY:-save_reopen defaults recovery older_file errors external coordinated closing drafts quit document_commands two_windows crash disk_full xopp tabs kills}; do
     echo "== $t ($mode)"
     "test_$t"
 done

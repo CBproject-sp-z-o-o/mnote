@@ -165,6 +165,8 @@ public final class DocumentSession {
     /// The content now in the file.
     /// - Parameter hash: of `data`, if the writer computed it off the main thread already.
     public func saved(_ data: Data, revision: UInt64, hash: String? = nil) {
+        // A write which finished after a newer one.
+        guard revision >= savedRevision else { return }
         savedData = data
         isRecovered = false
         conflict = false

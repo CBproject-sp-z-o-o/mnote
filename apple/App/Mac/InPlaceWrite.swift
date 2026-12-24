@@ -24,6 +24,10 @@
                 && locked != true
         }
 
+        /// One encode and replace at a time, so that older content never lands on newer. Taken only
+        /// once coordination is granted: a write which waits for another application holds nothing.
+        private nonisolated static let order = NSLock()
+
         /// Returns nil, having written nothing, if `writeGuard` refuses.
         /// - Parameter keepVersion: add the result to the versions under Revert To.
         static func replace(
@@ -39,7 +43,9 @@
                         writingItemAt: url, options: [], error: &coordination
                     ) { target in
                         result = Result {
-                            try write(
+                            order.lock()
+                            defer { order.unlock() }
+                            return try write(
                                 target, engine: engine, writeGuard: writeGuard,
                                 keepVersion: keepVersion)
                         }

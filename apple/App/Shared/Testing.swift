@@ -83,6 +83,51 @@
         }
         private static var strokeCounter = 0
 
+        /// Draw without a break for `seconds`, one sample every 1/120 s straight into the engine,
+        /// and report the longest time the main thread did not answer.
+        private static func stream(
+            _ seconds: Double, into session: DocumentSession
+        ) async -> String {
+            guard let engine = session.engine as? EngineDocument else { return "stream: no engine" }
+            session.setPenStyle(.brush)
+            let clock = ContinuousClock()
+            let watch = Task.detached { () -> (max: Duration, over16: Int, over50: Int) in
+                var worst = Duration.zero
+                var over16 = 0
+                var over50 = 0
+                while !Task.isCancelled {
+                    let asked = clock.now
+                    await MainActor.run {}
+                    let gap = clock.now - asked
+                    worst = max(worst, gap)
+                    if gap > .milliseconds(16) { over16 += 1 }
+                    if gap > .milliseconds(50) { over50 += 1 }
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                return (worst, over16, over50)
+            }
+            let end = clock.now + .seconds(seconds)
+            var strokes = 0
+            while clock.now < end {
+                let start = ProcessInfo.processInfo.systemUptime
+                for i in 0..<60 {
+                    let phase: UInt8 = i == 0 ? 0 : i == 59 ? 2 : 1
+                    engine.push([
+                        MnotePenSample(
+                            time_s: start + Double(i) / 120, x: 40 + Double(i) * 8,
+                            y: 40 + Double(strokes % 40) * 14 + sin(Double(i)) * 4, pressure: 0.5,
+                            tilt_x: 0, tilt_y: 0, phase: phase, tool: 0, modifiers: 0)
+                    ])
+                    try? await Task.sleep(for: .milliseconds(8))
+                }
+                strokes += 1
+            }
+            watch.cancel()
+            let gaps = await watch.value
+            return "stream strokes=\(strokes) maxGap=\(gaps.max) "
+                + "over16ms=\(gaps.over16) over50ms=\(gaps.over50)"
+        }
+
         /// Strokes and background of the engine's current content.
         static func describe(_ session: DocumentSession) async -> String {
             do {
@@ -188,6 +233,7 @@
                     let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                     log("hash \(hash.prefix(16)) \(name)")
                 }
+            case "stream": log(await stream(Double(args[0]) ?? 60, into: try session()))
             // One stroke per second, so that the autosave never gets an idle pause.
             case "drawFor":
                 for n in 1...(Int(args[0]) ?? 1) {
