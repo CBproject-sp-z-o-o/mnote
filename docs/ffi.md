@@ -27,7 +27,8 @@ go into **one ordered queue**; engine tasks (render results, timers) are handled
 | `mnote_*`, and `DocumentHandle` calls returning `u64` | post and return at once, any thread |
 | `uiState()`, `id()`, `sourceFormatVersion()` | read a cached value |
 | `async` calls | run after everything posted before; the engine thread only takes a snapshot, encoding runs on a worker |
-| `close()` | waits for the engine thread (also on release) |
+| `close()` | waits for the engine thread, every caller |
+| release of a `DocumentHandle` or `EngineDocument` | closes without waiting, safe on the main thread |
 | delegate callbacks | **on the engine thread**: return quickly, do not call back synchronously. `EngineDocument.events` does this for you |
 
 Documents are `u64` ids in C. An unknown or closed id is harmless. `close()` also releases the
@@ -52,6 +53,13 @@ itself once its first frame is out (or before its first command).
 ## Pen input
 
 `mnote_pen_push(doc, samples, n)`, oldest first. Phases: down, move (while down), up, hover, cancel.
+Any number of samples may be pushed at once. A move or hover whose position is not finite is
+dropped; down, up and cancel are kept at a neighbouring position. Positions are limited to
+±16384 surface points, camera offsets and content positions to ±1e7.
+
+Pressure is final once pushed: the engine cannot change a point it has handled, so there is no
+amend call. A host which wants a late `UITouch` estimate may hold the down sample back for it.
+
 Tools: pen and eraser set the engine's pen mode; mouse and touch keep it and get the default pressure.
 Moves and hovers are thinned by the engine's backlog policy for the current pen (the last sample of a
 push always passes); down, up and cancel are never dropped. Tilt is carried but the engine does not
@@ -80,10 +88,16 @@ revision grew again since.
 On `frameReady`, call `doc.frame(after: lastSeq)`. It is complete (never a delta): page, images
 (`id`, `group`, premultiplied RGBA8, quad, blend), placeholders for strokes still rendering, and the
 overlay display list (fills, strokes, clips, rasters). Upload textures once per image `id`.
-A `Frame` stays valid until released, even after the document closed. While `animating` is true,
-call `mnote_tick(doc, targetTime)` once per display frame.
+A `Frame` stays valid until released, even after the document closed. In Swift read its buffers
+inside `withView`/`withImages`: ARC may release a frame right after its last use, while a pointer
+taken from it is still being read. While `animating` is true,
+call `mnote_tick(doc, targetTime)` once per display frame. Each call is one animation step, the
+time is not used.
 
 Images cover the viewport plus 40 % on each side.
+
+Page calls (`pageBounds`, page thumbnails, page and document export) fail with `.InvalidInput` for a
+document which spans more than 20 000 pages.
 
 ## State and configuration
 
