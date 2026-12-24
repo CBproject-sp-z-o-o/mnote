@@ -42,3 +42,23 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+  CanvasDemoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources: [UITests]
+    dependencies:
+      - target: CanvasDemoiOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.mnote.canvasdemo.uitests
+        SWIFT_OBJC_BRIDGING_HEADER: UITests/Touches.h
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TEST_TARGET_NAME: CanvasDemoiOS
+schemes:
+  CanvasDemoGestures:
+    build:
+      targets:
+        CanvasDemoiOS: all
+    test:
+      targets: [CanvasDemoUITests]

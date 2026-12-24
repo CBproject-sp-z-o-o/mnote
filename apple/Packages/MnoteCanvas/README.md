@@ -33,3 +33,7 @@ Limits:
 
 Demo: `cd Demo && xcodegen`, launch arguments in `Sources/DemoApp.swift`. Tests: `swift test` (the pixel
 tests need `tools/imgdiff` built into `build/imgdiff-target`, see `PixelTests.swift`).
+
+Gesture tests (real multi-finger touches on a simulator, result read from the saved document):
+`xcodebuild -project Demo/MnoteCanvasDemo.xcodeproj -scheme CanvasDemoGestures -destination 'id=<iPad>' test`.
+They drive the private event synthesis behind XCUITest, see `Demo/UITests/Touches.h`.

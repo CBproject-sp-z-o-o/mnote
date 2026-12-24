@@ -14,6 +14,7 @@ import UniformTypeIdentifiers
 ///   --snapshot PATH write a PNG of the canvas
 ///   --out PATH      write the report there too
 ///   --quit          exit when done
+///   --harness       (iOS) for the gesture tests, see `Harness.swift`
 ///   --quick         replay 8 strokes, report, leave full screen
 ///   --pan           with --quick: move a page edge quickly left and right instead
 ///   --fullscreen    (macOS) measure in a full screen window
@@ -37,7 +38,15 @@ struct DemoApp: App {
         WindowGroup {
             Group {
                 if let controller = model.controller {
-                    CanvasView(controller: controller).ignoresSafeArea()
+                    #if os(iOS)
+                        if Arguments().has("--harness"), let document = model.document {
+                            Harness(controller: controller, document: document)
+                        } else {
+                            CanvasView(controller: controller).ignoresSafeArea()
+                        }
+                    #else
+                        CanvasView(controller: controller).ignoresSafeArea()
+                    #endif
                 } else {
                     Text(model.status)
                 }
@@ -54,7 +63,7 @@ struct DemoApp: App {
 final class DemoModel {
     var controller: CanvasController?
     var status = "Opening"
-    private var document: EngineDocument?
+    private(set) var document: EngineDocument?
     private var report = ""
     private let arguments = Arguments()
 
