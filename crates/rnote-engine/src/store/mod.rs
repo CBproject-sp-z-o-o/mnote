@@ -49,6 +49,25 @@ pub(crate) fn edit_pool() -> &'static rayon::ThreadPool {
     &POOL
 }
 
+/// Whether both entries show the same document: the same strokes, in the same order.
+fn same_content(a: &HistoryEntry, b: &HistoryEntry) -> bool {
+    let order = |entry: &HistoryEntry| {
+        let mut keys: Vec<StrokeKey> = entry.stroke_components.keys().collect();
+        keys.sort_by_key(|&key| entry.chrono_components.get(key).map(|c| (c.layer, **c)));
+        keys
+    };
+    let trashed = |entry: &HistoryEntry, key| entry.trash_components.get(key).map(|c| c.trashed);
+
+    a.stroke_components.len() == b.stroke_components.len()
+        && a.stroke_components.iter().all(|(key, stroke)| {
+            b.stroke_components
+                .get(key)
+                .is_some_and(|other| Arc::ptr_eq(stroke, other))
+                && trashed(a, key) == trashed(b, key)
+        })
+        && order(a) == order(b)
+}
+
 /// The pointer handling waits for these threads, so they go before the background renderings.
 fn set_interactive_priority() {
     #[cfg(target_vendor = "apple")]
@@ -304,6 +323,56 @@ impl StrokeStore {
         self.selection_components = checkpoint.selection_components;
 
         strokes_changed || selection_changed
+    }
+
+    /// Remove a stroke from the document and from every history entry. Entries that differ from
+    /// the one before only by it are dropped, so no empty undo step remains.
+    pub(crate) fn purge_stroke(&mut self, key: StrokeKey) -> WidgetFlags {
+        let mut widget_flags = WidgetFlags::default();
+        let before = self.create_history_entry();
+
+        if self.remove_stroke(key).is_some() {
+            widget_flags.store_modified = true;
+            self.geometry_revision += 1;
+        }
+
+        let mut changed = Vec::new();
+        for (i, entry) in self.history.iter_mut().enumerate() {
+            if !entry.stroke_components.contains_key(key) {
+                continue;
+            }
+            // Keep sharing with the current state where the entry did, so it still equals it.
+            if Arc::ptr_eq(&entry.stroke_components, &before.stroke_components) {
+                entry.stroke_components = Arc::clone(&self.stroke_components);
+            } else {
+                Arc::make_mut(&mut entry.stroke_components).remove(key);
+            }
+            if Arc::ptr_eq(&entry.trash_components, &before.trash_components) {
+                entry.trash_components = Arc::clone(&self.trash_components);
+            } else {
+                Arc::make_mut(&mut entry.trash_components).remove(key);
+            }
+            if Arc::ptr_eq(&entry.chrono_components, &before.chrono_components) {
+                entry.chrono_components = Arc::clone(&self.chrono_components);
+            } else {
+                Arc::make_mut(&mut entry.chrono_components).remove(key);
+            }
+            changed.push(i);
+        }
+        // from the back, so the indices stay good
+        for i in changed.into_iter().rev() {
+            if i > 0 && same_content(&self.history[i - 1], &self.history[i]) {
+                self.history.remove(i);
+                if self.live_index >= i {
+                    self.live_index -= 1;
+                }
+            }
+        }
+        self.history_revision += 1;
+
+        widget_flags.hide_undo = Some(!self.can_undo());
+        widget_flags.hide_redo = Some(!self.can_redo());
+        widget_flags
     }
 
     /// Remember the document geometry of the live history entry. Call before changing it.
