@@ -187,6 +187,8 @@
             to url: URL, ofType typeName: String,
             for saveOperation: NSDocument.SaveOperationType
         ) throws {
+            // At once: nothing below needs the main thread.
+            unblockUserInteraction()
             let isOwnFile = url.standardizedFileURL == fileURL?.standardizedFileURL
             let writeGuard = guardBox.value
             if isOwnFile, writeGuard?.refusal(overwriting: try? Data(contentsOf: url)) != nil {
@@ -201,7 +203,6 @@
         override nonisolated func write(to url: URL, ofType typeName: String) throws {
             guard let engine = engineBox.value else { throw CocoaError(.fileWriteUnknown) }
             let name = url.lastPathComponent
-            unblockUserInteraction()
             let result = try blocking { try await engine.saveBytes(fileName: name) }
             try AtomicFile.writeSynced(result.data, to: url)
             written.value = result
