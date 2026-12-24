@@ -63,7 +63,52 @@ impl StrokeStore {
 
     #[allow(unused)]
     pub(crate) fn keys_unordered_intersecting_bounds(&self, bounds: Aabb) -> Vec<StrokeKey> {
-        self.key_tree.keys_intersecting_bounds(bounds)
+        let mut keys = self.key_tree.keys_intersecting_bounds(bounds);
+        self.check_floating(&mut keys, |stroke| stroke.bounds().intersects(&bounds));
+        keys
+    }
+
+    pub(crate) fn keys_unordered_in_bounds(&self, bounds: Aabb) -> Vec<StrokeKey> {
+        let mut keys = self.key_tree.keys_in_bounds(bounds);
+        self.check_floating(&mut keys, |stroke| bounds.contains(&stroke.bounds()));
+        keys
+    }
+
+    /// Replace the floating keys in a result of the R-tree with those whose strokes match.
+    fn check_floating(&self, keys: &mut Vec<StrokeKey>, matches: impl Fn(&Stroke) -> bool) {
+        if self.key_tree.floating_keys().next().is_none() {
+            return;
+        }
+        keys.retain(|&key| !self.key_tree.is_floating(key));
+        keys.extend(self.key_tree.floating_keys().filter(|&key| {
+            self.stroke_components
+                .get(key)
+                .is_some_and(|stroke| matches(stroke))
+        }));
+    }
+
+    /// The keys that may intersect the bounds, without computing the bounds of floating strokes.
+    /// For what is shown while dragging.
+    pub(crate) fn keys_approx_intersecting_bounds(&self, bounds: Aabb) -> Vec<StrokeKey> {
+        let mut keys = self.key_tree.keys_intersecting_bounds(bounds);
+        if self.key_tree.floating_keys().next().is_some() {
+            keys.retain(|&key| !self.key_tree.is_floating(key));
+            keys.extend(self.key_tree.floating_keys().filter(|&key| {
+                self.key_tree
+                    .approx_bounds_of(key)
+                    .is_some_and(|b| b.intersects(&bounds))
+            }));
+        }
+        keys
+    }
+
+    /// [Self::stroke_keys_as_rendered_intersecting_bounds] with the accuracy of
+    /// [Self::keys_approx_intersecting_bounds].
+    pub(crate) fn stroke_keys_as_rendered_approx(&self, bounds: Aabb) -> Vec<StrokeKey> {
+        let mut keys = self.keys_approx_intersecting_bounds(bounds);
+        self.sort_keys_chrono(&mut keys);
+        keys.retain(|&key| !(self.trashed(key).unwrap_or(false)));
+        keys
     }
 
     /// All stroke keys that are not trashed, unordered.
@@ -137,10 +182,18 @@ impl StrokeStore {
         keys: &[StrokeKey],
         f: impl Fn(&mut Stroke) -> T + Sync,
     ) -> Vec<(StrokeKey, T)> {
+        self.edit_strokes_keyed(keys, |_, stroke| f(stroke))
+    }
+
+    fn edit_strokes_keyed<T: Send>(
+        &mut self,
+        keys: &[StrokeKey],
+        f: impl Fn(StrokeKey, &mut Stroke) -> T + Sync,
+    ) -> Vec<(StrokeKey, T)> {
         if keys.len() < PARALLEL_MIN_STROKES {
             return keys
                 .iter()
-                .filter_map(|&key| Some((key, f(self.get_stroke_mut(key)?))))
+                .filter_map(|&key| Some((key, f(key, self.get_stroke_mut(key)?))))
                 .collect();
         }
 
@@ -155,7 +208,7 @@ impl StrokeStore {
         edit_pool().install(|| {
             strokes
                 .par_iter_mut()
-                .map(|(key, stroke)| (*key, f(Arc::make_mut(stroke))))
+                .map(|(key, stroke)| (*key, f(*key, Arc::make_mut(stroke))))
                 .collect()
         })
     }
@@ -167,6 +220,54 @@ impl StrokeStore {
             stroke.bounds()
         });
         self.key_tree.update_with_keys(bounds);
+    }
+
+    /// Prepare moving the strokes many times in a row with [Self::drag_strokes]. Returns them as
+    /// they are now.
+    ///
+    /// Copies the strokes that the history shares, so that the first move does not have to.
+    pub(crate) fn begin_drag(&mut self, keys: &[StrokeKey]) -> Vec<(StrokeKey, Arc<Stroke>)> {
+        let originals = keys
+            .iter()
+            .filter_map(|&key| Some((key, Arc::clone(self.stroke_components.get(key)?))))
+            .collect();
+        self.edit_strokes(keys, |_| ());
+        originals
+    }
+
+    /// Move the strokes by `f`, which `movement` describes. Their geometry is current after this,
+    /// but the R-tree is only updated by [Self::update_geometry_for_strokes], the queries account
+    /// for that.
+    pub(crate) fn drag_strokes(
+        &mut self,
+        keys: &[StrokeKey],
+        movement: kurbo::Affine,
+        f: impl Fn(&mut Stroke) + Sync,
+    ) {
+        self.edit_strokes(keys, f);
+        self.key_tree.float(keys, movement);
+    }
+
+    /// Set the strokes to their state in `originals` changed by `f`, so that the rounding errors
+    /// of the single moves of a drag do not remain.
+    ///
+    /// The strokes then need to update their geometry and rendering.
+    pub(crate) fn replace_with_moved(
+        &mut self,
+        originals: &[(StrokeKey, Arc<Stroke>)],
+        f: impl Fn(&mut Stroke) + Sync,
+    ) {
+        let keys: Vec<StrokeKey> = originals.iter().map(|(key, _)| *key).collect();
+        let originals: SecondaryMap<StrokeKey, &Arc<Stroke>> = originals
+            .iter()
+            .map(|(key, stroke)| (*key, stroke))
+            .collect();
+        self.edit_strokes_keyed(&keys, |key, stroke| {
+            if let Some(original) = originals.get(key) {
+                *stroke = (***original).clone();
+                f(stroke);
+            }
+        });
     }
 
     /// Updates the stroke geometry.
@@ -192,7 +293,13 @@ impl StrokeStore {
         self.key_tree
             .iter()
             .filter(|&(key, _)| !self.trashed(key).unwrap_or(false))
-            .map(|(_, bounds)| bounds)
+            .filter_map(|(key, bounds)| {
+                if self.key_tree.is_floating(key) {
+                    self.stroke_bounds(key)
+                } else {
+                    Some(bounds)
+                }
+            })
             .reduce(|a, b| a.merged(&b))
     }
 
@@ -213,7 +320,17 @@ impl StrokeStore {
 
     /// The bounds of a stroke, without computing them again.
     pub(crate) fn stroke_bounds(&self, key: StrokeKey) -> Option<Aabb> {
+        if self.key_tree.is_floating(key) {
+            return Some(self.stroke_components.get(key)?.bounds());
+        }
         self.key_tree.bounds_of(key)
+    }
+
+    /// The enclosing bounds of the keys, approximate and quick for floating strokes.
+    pub(crate) fn approx_bounds_for_strokes(&self, keys: &[StrokeKey]) -> Option<Aabb> {
+        keys.iter()
+            .filter_map(|&key| self.key_tree.approx_bounds_of(key))
+            .reduce(|a, b| a.merged(&b))
     }
 
     /// Generate the enclosing bounds for the given keys.
@@ -257,8 +374,26 @@ impl StrokeStore {
     /// Rotate the stroke by the given angle (in radians) around the center.
     ///
     /// Strokes then need to update their rendering.
+    #[cfg(test)]
     pub(crate) fn rotate_strokes(&mut self, keys: &[StrokeKey], angle: f64, center: Vector2) {
         self.transform_strokes(keys, |stroke| stroke.rotate(angle, center));
+    }
+
+    /// Scale the strokes with a pivot as the scaling origin.
+    ///
+    /// The strokes then need to update their rendering.
+    #[cfg(test)]
+    pub(crate) fn scale_strokes_with_pivot(
+        &mut self,
+        keys: &[StrokeKey],
+        scale: Vector2,
+        pivot: Vector2,
+    ) {
+        self.transform_strokes(keys, |stroke| {
+            stroke.translate(-pivot);
+            stroke.scale(scale);
+            stroke.translate(pivot);
+        });
     }
 
     fn set_rendering_dirty_where(&mut self, changed: Vec<(StrokeKey, bool)>) {
@@ -380,22 +515,6 @@ impl StrokeStore {
                     image.scale(scale);
                 }
             }
-        });
-    }
-
-    /// Scale the strokes with a pivot as the scaling origin.
-    ///
-    /// The strokes then need to update their rendering.
-    pub(crate) fn scale_strokes_with_pivot(
-        &mut self,
-        keys: &[StrokeKey],
-        scale: Vector2,
-        pivot: Vector2,
-    ) {
-        self.transform_strokes(keys, |stroke| {
-            stroke.translate(-pivot);
-            stroke.scale(scale);
-            stroke.translate(pivot);
         });
     }
 
@@ -592,7 +711,7 @@ impl StrokeStore {
         limit_movement_vertical_border: bool,
         limit_movement_horizontal_border: bool,
     ) -> Vec<StrokeKey> {
-        self.key_tree.keys_intersecting_bounds(Aabb::new(
+        self.keys_unordered_intersecting_bounds(Aabb::new(
             Vector2::new(
                 if limit_movement_vertical_border {
                     x_lims.0
@@ -614,17 +733,6 @@ impl StrokeStore {
                 },
             ),
         ))
-    }
-
-    pub(crate) fn filter_keys_intersecting_bounds<'a, I: IntoIterator<Item = &'a StrokeKey>>(
-        &'a self,
-        keys: I,
-        bounds: Aabb,
-    ) -> impl Iterator<Item = &'a StrokeKey> {
-        keys.into_iter().filter(move |key| {
-            self.stroke_bounds(**key)
-                .is_some_and(|b| b.intersects(&bounds))
-        })
     }
 
     pub(crate) fn fetch_stroke_content(&self, keys: &[StrokeKey]) -> StrokeContent {

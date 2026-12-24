@@ -1,11 +1,10 @@
 // Imports
-use super::{ModifyState, ResizeCorner, Selector, SelectorState};
+use super::{ModifyState, Movement, ResizeCorner, Selector, SelectorState};
 use crate::WidgetFlags;
 use crate::engine::EngineViewMut;
 use crate::pens::PenBehaviour;
 use crate::pens::pensconfig::selectorconfig::SelectorStyle;
 use crate::snap::SnapCorner;
-use crate::store::StrokeKey;
 use p2d::bounding_volume::Aabb;
 use p2d::math::Vector2;
 use p2d::query::PointQuery;
@@ -26,6 +25,13 @@ impl Selector {
     ) -> (EventResult<PenProgress>, WidgetFlags) {
         let mut widget_flags = WidgetFlags::default();
         self.pos = Some(element.pos);
+        let was_idle = matches!(
+            self.state,
+            SelectorState::ModifySelection {
+                modify_state: ModifyState::Idle,
+                ..
+            }
+        );
 
         let event_result = match &mut self.state {
             SelectorState::Idle => {
@@ -130,7 +136,6 @@ impl Selector {
                                 from_corner: ResizeCorner::TopLeft,
                                 start_bounds: *selection_bounds,
                                 start_pos: element.pos,
-                                last_rendered_bounds: *selection_bounds,
                             }
                         } else if Self::resize_node_bounds(
                             ResizeCorner::TopRight,
@@ -143,7 +148,6 @@ impl Selector {
                                 from_corner: ResizeCorner::TopRight,
                                 start_bounds: *selection_bounds,
                                 start_pos: element.pos,
-                                last_rendered_bounds: *selection_bounds,
                             }
                         } else if Self::resize_node_bounds(
                             ResizeCorner::BottomLeft,
@@ -156,7 +160,6 @@ impl Selector {
                                 from_corner: ResizeCorner::BottomLeft,
                                 start_bounds: *selection_bounds,
                                 start_pos: element.pos,
-                                last_rendered_bounds: *selection_bounds,
                             }
                         } else if Self::resize_node_bounds(
                             ResizeCorner::BottomRight,
@@ -169,7 +172,6 @@ impl Selector {
                                 from_corner: ResizeCorner::BottomRight,
                                 start_bounds: *selection_bounds,
                                 start_pos: element.pos,
-                                last_rendered_bounds: *selection_bounds,
                             }
                         } else if engine_view.config.pens_config.selector_config.style
                             == SelectorStyle::Single
@@ -231,15 +233,15 @@ impl Selector {
                         {
                             // move selection
                             let before = engine_view.store.geometry_revision();
-                            engine_view.store.translate_strokes(selection, offset);
+                            let movement = Movement::Translate(offset);
+                            movement.drag(engine_view.store, selection);
                             self.highlight.transformed(
                                 engine_view.store,
                                 before,
-                                kurbo::Affine::translate(offset.to_kurbo_vec()),
+                                movement.affine(),
                             );
-                            engine_view
-                                .store
-                                .translate_strokes_images(selection, offset);
+                            movement.drag_images(engine_view.store, selection);
+                            Self::dragged(&mut self.drag, engine_view.store, before);
                             *selection_bounds = selection_bounds.translate(offset);
                             *current_pos += offset;
                         }
@@ -271,27 +273,18 @@ impl Selector {
 
                         if angle_delta.abs() > Self::ROTATE_ANGLE_THRESHOLD {
                             let before = engine_view.store.geometry_revision();
-                            engine_view.store.rotate_strokes(
-                                selection,
-                                angle_delta,
-                                *rotation_center,
-                            );
+                            let movement = Movement::Rotate(angle_delta, *rotation_center);
+                            movement.drag(engine_view.store, selection);
                             self.highlight.transformed(
                                 engine_view.store,
                                 before,
-                                kurbo::Affine::rotate_about(
-                                    angle_delta,
-                                    rotation_center.to_kurbo_point(),
-                                ),
+                                movement.affine(),
                             );
-                            engine_view.store.rotate_strokes_images(
-                                selection,
-                                angle_delta,
-                                *rotation_center,
-                            );
+                            movement.drag_images(engine_view.store, selection);
+                            Self::dragged(&mut self.drag, engine_view.store, before);
 
                             if let Some(new_bounds) =
-                                engine_view.store.bounds_for_strokes(selection)
+                                engine_view.store.approx_bounds_for_strokes(selection)
                             {
                                 *selection_bounds = new_bounds;
                             }
@@ -302,7 +295,6 @@ impl Selector {
                         from_corner,
                         start_bounds,
                         start_pos,
-                        last_rendered_bounds,
                     } => {
                         let lock_aspectratio = engine_view
                             .config
@@ -320,16 +312,7 @@ impl Selector {
                             }
                             ResizeCorner::BottomRight => start_bounds.maxs,
                         };
-                        let pivot = match from_corner {
-                            ResizeCorner::TopLeft => start_bounds.maxs,
-                            ResizeCorner::TopRight => {
-                                Vector2::new(start_bounds.mins[0], start_bounds.maxs[1])
-                            }
-                            ResizeCorner::BottomLeft => {
-                                Vector2::new(start_bounds.maxs[0], start_bounds.mins[1])
-                            }
-                            ResizeCorner::BottomRight => start_bounds.mins,
-                        };
+                        let pivot = from_corner.pivot(*start_bounds);
                         let mut offset_to_start = element.pos - *start_pos;
                         if !lock_aspectratio {
                             offset_to_start = engine_view.document.snap_position(
@@ -359,19 +342,12 @@ impl Selector {
 
                         // resize strokes
                         let before = engine_view.store.geometry_revision();
-                        engine_view
-                            .store
-                            .scale_strokes_with_pivot(selection, scale, pivot);
-                        self.highlight.transformed(
-                            engine_view.store,
-                            before,
-                            kurbo::Affine::translate(pivot.to_kurbo_vec())
-                                * kurbo::Affine::scale_non_uniform(scale[0], scale[1])
-                                * kurbo::Affine::translate(-pivot.to_kurbo_vec()),
-                        );
-                        engine_view
-                            .store
-                            .scale_strokes_images_with_pivot(selection, scale, pivot);
+                        let movement = Movement::Scale(scale, pivot);
+                        movement.drag(engine_view.store, selection);
+                        self.highlight
+                            .transformed(engine_view.store, before, movement.affine());
+                        movement.drag_images(engine_view.store, selection);
+                        Self::dragged(&mut self.drag, engine_view.store, before);
                         *selection_bounds = selection_bounds
                             .translate(-pivot)
                             .scale_non_uniform(scale)
@@ -384,34 +360,6 @@ impl Selector {
                         widget_flags |= engine_view
                             .document
                             .expand_autoexpand(engine_view.camera, engine_view.store);
-
-                        // Rerender but based on some conditions
-                        const RERENDER_BOUNDS_FACTOR: f64 = 1.5;
-                        let last_rendered_bounds_scale =
-                            selection_bounds.extents() / last_rendered_bounds.extents();
-
-                        if last_rendered_bounds_scale[0] < 1. / RERENDER_BOUNDS_FACTOR
-                            || last_rendered_bounds_scale[0] > RERENDER_BOUNDS_FACTOR
-                            || last_rendered_bounds_scale[1] < 1. / RERENDER_BOUNDS_FACTOR
-                            || last_rendered_bounds_scale[1] > RERENDER_BOUNDS_FACTOR
-                        {
-                            let selection_in_viewport: Vec<StrokeKey> = engine_view
-                                .store
-                                .filter_keys_intersecting_bounds::<&Vec<StrokeKey>>(
-                                    selection,
-                                    engine_view.camera.viewport(),
-                                )
-                                .copied()
-                                .collect();
-                            // In tasks, the stretched images are shown meanwhile.
-                            engine_view.store.regenerate_rendering_for_strokes_threaded(
-                                engine_view.tasks_tx.clone(),
-                                &selection_in_viewport,
-                                engine_view.camera.viewport(),
-                                engine_view.camera.image_scale(),
-                            );
-                            *last_rendered_bounds = *selection_bounds;
-                        }
                     }
                 }
 
@@ -424,6 +372,10 @@ impl Selector {
                 }
             }
         };
+
+        if was_idle {
+            self.start_drag(engine_view.store);
+        }
 
         (event_result, widget_flags)
     }
@@ -517,49 +469,43 @@ impl Selector {
                     progress,
                 }
             }
-            SelectorState::ModifySelection {
-                modify_state,
-                selection,
-                selection_bounds,
-            } => {
-                match modify_state {
-                    ModifyState::Translate { .. }
-                    | ModifyState::Rotate { .. }
-                    | ModifyState::Resize { .. } => {
-                        let before = engine_view.store.geometry_revision();
+            SelectorState::ModifySelection { modify_state, .. } => {
+                let modifying = !matches!(modify_state, ModifyState::Idle);
+                let ended = self.end_drag(engine_view.store);
+
+                if modifying
+                    && let SelectorState::ModifySelection {
+                        selection,
+                        selection_bounds,
+                        ..
+                    } = &mut self.state
+                {
+                    if !ended {
                         engine_view.store.update_geometry_for_strokes(selection);
-                        // The shapes are where the highlight already is. Only resizing changes
-                        // the widths of its outlines, so it is recorded anew then.
-                        if !matches!(modify_state, ModifyState::Resize { .. }) {
-                            self.highlight.transformed(
-                                engine_view.store,
-                                before,
-                                kurbo::Affine::IDENTITY,
-                            );
-                        }
-                        widget_flags |= engine_view
-                            .document
-                            .resize_autoexpand(engine_view.store, engine_view.camera);
-                        engine_view.store.regenerate_rendering_in_viewport_threaded(
-                            engine_view.tasks_tx.clone(),
-                            false,
-                            engine_view.camera.viewport(),
-                            engine_view.camera.image_scale(),
-                        );
-
-                        if let Some(new_bounds) = engine_view.store.bounds_for_strokes(selection) {
-                            *selection_bounds = new_bounds;
-                        }
-                        // We would need to update bounds held in the modify state, but since we transition into either
-                        // the up or hover state anyway that is not actually needed.
-
-                        widget_flags |= engine_view.store.record(Instant::now());
-                        widget_flags.store_modified = true;
                     }
-                    _ => {}
+                    widget_flags |= engine_view
+                        .document
+                        .resize_autoexpand(engine_view.store, engine_view.camera);
+                    engine_view.store.regenerate_rendering_in_viewport_threaded(
+                        engine_view.tasks_tx.clone(),
+                        false,
+                        engine_view.camera.viewport(),
+                        engine_view.camera.image_scale(),
+                    );
+
+                    if let Some(new_bounds) = engine_view.store.bounds_for_strokes(selection) {
+                        *selection_bounds = new_bounds;
+                    }
+                    // We would need to update bounds held in the modify state, but since we transition into either
+                    // the up or hover state anyway that is not actually needed.
+
+                    widget_flags |= engine_view.store.record(Instant::now());
+                    widget_flags.store_modified = true;
                 }
 
-                *modify_state = ModifyState::Idle;
+                if let SelectorState::ModifySelection { modify_state, .. } = &mut self.state {
+                    *modify_state = ModifyState::Idle;
+                }
 
                 EventResult {
                     handled: true,
@@ -577,9 +523,9 @@ impl Selector {
         element: Element,
         _modifier_keys: HashSet<ModifierKey>,
         _now: Instant,
-        _engine_view: &mut EngineViewMut,
+        engine_view: &mut EngineViewMut,
     ) -> (EventResult<PenProgress>, WidgetFlags) {
-        let widget_flags = WidgetFlags::default();
+        let mut widget_flags = WidgetFlags::default();
         self.pos = Some(element.pos);
 
         let event_result = match &mut self.state {
@@ -593,8 +539,15 @@ impl Selector {
                 propagate: EventPropagation::Stop,
                 progress: PenProgress::InProgress,
             },
-            SelectorState::ModifySelection { modify_state, .. } => {
-                *modify_state = ModifyState::Idle;
+            SelectorState::ModifySelection { .. } => {
+                // The pen was lifted without an up event.
+                if self.end_drag(engine_view.store) {
+                    widget_flags |= engine_view.store.record(Instant::now());
+                    widget_flags.store_modified = true;
+                }
+                if let SelectorState::ModifySelection { modify_state, .. } = &mut self.state {
+                    *modify_state = ModifyState::Idle;
+                }
 
                 EventResult {
                     handled: true,
@@ -616,6 +569,14 @@ impl Selector {
     ) -> (EventResult<PenProgress>, WidgetFlags) {
         let mut widget_flags = WidgetFlags::default();
         self.pos = None;
+        let ends_selection = matches!(
+            keyboard_key,
+            KeyboardKey::Delete | KeyboardKey::BackSpace | KeyboardKey::Escape
+        ) || (keyboard_key == KeyboardKey::Unicode('d')
+            && modifier_keys.contains(&ModifierKey::KeyboardCtrl));
+        if ends_selection {
+            self.end_drag(engine_view.store);
+        }
 
         let event_result = match &mut self.state {
             SelectorState::Idle => match keyboard_key {
@@ -784,6 +745,7 @@ impl Selector {
     ) -> (EventResult<PenProgress>, WidgetFlags) {
         let mut widget_flags = WidgetFlags::default();
         self.pos = None;
+        self.end_drag(engine_view.store);
 
         let event_result = match &mut self.state {
             SelectorState::Idle => EventResult {

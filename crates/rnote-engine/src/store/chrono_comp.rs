@@ -97,13 +97,13 @@ impl StrokeStore {
     }
 
     pub(crate) fn keys_sorted_chrono_intersecting_bounds(&self, bounds: Aabb) -> Vec<StrokeKey> {
-        let mut keys = self.key_tree.keys_intersecting_bounds(bounds);
+        let mut keys = self.keys_unordered_intersecting_bounds(bounds);
         self.sort_keys_chrono(&mut keys);
         keys
     }
 
     pub(crate) fn keys_sorted_chrono_in_bounds(&self, bounds: Aabb) -> Vec<StrokeKey> {
-        let mut keys = self.key_tree.keys_in_bounds(bounds);
+        let mut keys = self.keys_unordered_in_bounds(bounds);
         self.sort_keys_chrono(&mut keys);
         keys
     }

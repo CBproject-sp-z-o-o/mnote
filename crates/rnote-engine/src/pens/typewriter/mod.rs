@@ -24,7 +24,7 @@ use rnote_compose::style::indicators;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 use tracing::error;
-use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+use unicode_segmentation::GraphemeCursor;
 
 #[derive(Debug, Clone)]
 pub(super) enum SelectionMode {
@@ -450,11 +450,8 @@ impl PenBehaviour for Typewriter {
                             engine_view.store.get_stroke_ref(*stroke_key)
                         {
                             let selection_range = crate::utils::positive_range(
-                                grapheme_boundary_floor(&textstroke.text, cursor.cur_cursor()),
-                                grapheme_boundary_floor(
-                                    &textstroke.text,
-                                    selection_cursor.cur_cursor(),
-                                ),
+                                snap_index(&textstroke.text, cursor.cur_cursor()),
+                                snap_index(&textstroke.text, selection_cursor.cur_cursor()),
                             );
                             // Current selection as clipboard text
                             let selection_text = textstroke
@@ -563,27 +560,22 @@ impl PenBehaviour for Typewriter {
     }
 }
 
-/// The last grapheme boundary of `text` that is not after `index`.
+/// `index` as a byte offset into `text`, moved forwards if it is not on a char boundary.
 ///
 /// Cursors are byte offsets, the text below them can change at any time through undo and redo.
-fn grapheme_boundary_floor(text: &str, index: usize) -> usize {
-    if index >= text.len() {
-        return text.len();
+/// A position between the chars of a grapheme stays where it is: typed text can join its
+/// neighbours, and the next char has to go after the one typed before it.
+fn snap_index(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index += 1;
     }
-    text.grapheme_indices(true)
-        .map(|(start, _)| start)
-        .take_while(|&start| start <= index)
-        .last()
-        .unwrap_or(0)
+    index
 }
 
-/// A cursor for `text` at or before the position of `cursor`.
+/// A cursor for `text` at the position of `cursor`, see [snap_index].
 fn clamped_cursor(text: &str, cursor: &GraphemeCursor) -> GraphemeCursor {
-    GraphemeCursor::new(
-        grapheme_boundary_floor(text, cursor.cur_cursor()),
-        text.len(),
-        true,
-    )
+    GraphemeCursor::new(snap_index(text, cursor.cur_cursor()), text.len(), true)
 }
 
 impl Typewriter {
@@ -642,8 +634,8 @@ impl Typewriter {
         {
             *selection_cursor = clamped_cursor(text, selection_cursor);
             if let SelectionMode::Word(start, end) | SelectionMode::Line(start, end) = mode {
-                *start = grapheme_boundary_floor(text, *start);
-                *end = grapheme_boundary_floor(text, *end);
+                *start = snap_index(text, *start);
+                *end = snap_index(text, *end);
             }
         }
     }
