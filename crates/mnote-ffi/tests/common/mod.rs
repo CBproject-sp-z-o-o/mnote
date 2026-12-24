@@ -62,8 +62,9 @@ pub fn new_document() -> (Arc<DocumentHandle>, Arc<Events>) {
 
 pub fn open(bytes: Vec<u8>) -> (Arc<DocumentHandle>, Arc<Events>) {
     let events = Arc::new(Events::default());
-    let doc = block_on(EngineCore::new().open(bytes, FileKind::Rnote, None, Some(events.clone())))
-        .unwrap();
+    let doc =
+        block_on(EngineCore::new().open(bytes, FileKind::Rnote, None, Some(events.clone()), false))
+            .unwrap();
     (doc, events)
 }
 

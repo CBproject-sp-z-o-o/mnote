@@ -18,6 +18,15 @@ pub enum MnoteError {
     /// The bytes could not be read as the given kind.
     #[error("loading failed: {message}")]
     Load { message: String },
+    /// The document needs more memory than this machine can spare without asking the user. Open
+    /// it with `allow_large` if they want to. Nothing is wrong with the file.
+    #[error("the document needs about {needed_bytes} bytes of memory")]
+    TooLarge {
+        /// The size of the file decompressed.
+        decompressed_bytes: u64,
+        /// An estimate of the memory needed to open it.
+        needed_bytes: u64,
+    },
     /// An argument (usually JSON) is not acceptable.
     #[error("invalid input: {message}")]
     InvalidInput { message: String },

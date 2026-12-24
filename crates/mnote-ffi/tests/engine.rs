@@ -262,7 +262,8 @@ fn undo_selection_clipboard_import_export() {
             vec![1, 2, 3, 4, 5],
             mnote_ffi::FileKind::Rnote,
             None,
-            None
+            None,
+            false,
         ))
         .is_err()
     );

@@ -12,6 +12,7 @@ pub mod capi;
 mod core;
 pub mod frame;
 mod guard;
+mod memory;
 mod session;
 pub mod types;
 
