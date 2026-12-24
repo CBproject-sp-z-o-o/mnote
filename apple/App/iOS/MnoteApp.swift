@@ -6,6 +6,12 @@
     @main
     struct MnoteApp: App {
         init() {
+            #if DEBUG
+                let arguments = ProcessInfo.processInfo.arguments
+                if arguments.contains("-mnoteIsolated"), arguments.contains("-mnoteReset") {
+                    try? FileManager.default.removeItem(at: AppDirectories.support)
+                }
+            #endif
             Fonts.register()
             EngineDocument.prewarm()
         }
