@@ -226,20 +226,20 @@
 
         private var pencilDown: Bool { stroke?.type == .pencil }
 
-        private func sample(_ touch: UITouch, event: UIEvent?, phase: PenPhase) -> MnotePenSample {
+        private func sample(_ touch: UITouch, event: UIEvent?, phase: MnotePenPhase) -> MnotePenSample {
             let at = touch.preciseLocation(in: self)
             var pressure = 0.5
             var tilt = SIMD2<Double>.zero
-            var tool = PenTool.touch
+            var tool = MnoteTool_Touch
             switch touch.type {
             case .pencil:
-                tool = PenTool.pen
+                tool = MnoteTool_Pen
                 if touch.maximumPossibleForce > 0 { pressure = Double(touch.force / touch.maximumPossibleForce) }
                 let azimuth = Double(touch.azimuthAngle(in: self))
                 let lean = cos(Double(touch.altitudeAngle))
                 tilt = [cos(azimuth) * lean, sin(azimuth) * lean]
             case .indirectPointer:
-                tool = PenTool.mouse
+                tool = MnoteTool_Mouse
             default: break
             }
             let flags = event?.modifierFlags ?? []
@@ -252,10 +252,10 @@
                 phase: phase, tool: tool, modifiers: modifiers)
         }
 
-        private func samples(_ touch: UITouch, _ event: UIEvent?, last: PenPhase) -> [MnotePenSample] {
+        private func samples(_ touch: UITouch, _ event: UIEvent?, last: MnotePenPhase) -> [MnotePenSample] {
             let all = event?.coalescedTouches(for: touch) ?? [touch]
             return all.enumerated().map { i, t in
-                sample(t, event: event, phase: i == all.count - 1 ? last : PenPhase.move)
+                sample(t, event: event, phase: i == all.count - 1 ? last : MnotePenPhase_Move)
             }
         }
 
@@ -293,18 +293,18 @@
                     continue
                 }
                 stroke = touch
-                controller.input([sample(touch, event: event, phase: PenPhase.down)])
+                controller.input([sample(touch, event: event, phase: MnotePenPhase_Down)])
             }
         }
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
             guard let stroke, touches.contains(stroke) else { return }
-            controller.input(samples(stroke, event, last: PenPhase.move))
+            controller.input(samples(stroke, event, last: MnotePenPhase_Move))
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
             if let stroke, touches.contains(stroke) {
-                controller.input(samples(stroke, event, last: PenPhase.up))
+                controller.input(samples(stroke, event, last: MnotePenPhase_Up))
                 self.stroke = nil
             }
             lifted(touches)
@@ -390,8 +390,8 @@
             let at = recognizer.location(in: self)
             controller.input([
                 MnotePenSample(
-                    time: hoverTime ?? CanvasClock.now(), x: at.x, y: at.y, phase: PenPhase.hover,
-                    tool: recognizer.zOffset > 0 ? PenTool.pen : PenTool.mouse)
+                    time: hoverTime ?? CanvasClock.now(), x: at.x, y: at.y, phase: MnotePenPhase_Hover,
+                    tool: recognizer.zOffset > 0 ? MnoteTool_Pen : MnoteTool_Mouse)
             ])
         }
 

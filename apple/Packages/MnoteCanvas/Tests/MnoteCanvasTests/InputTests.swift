@@ -3,11 +3,11 @@ import Testing
 
 @testable import MnoteCanvas
 
-private func sample(_ phase: PenPhase, _ t: Double) -> MnotePenSample {
+private func sample(_ phase: MnotePenPhase, _ t: Double) -> MnotePenSample {
     MnotePenSample(time: t, x: t, y: 0, phase: phase)
 }
 
-private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compactMap { PenPhase(rawValue: $0.phase) } }
+private func phases(_ samples: [MnotePenSample]) -> [MnotePenPhase] { samples.compactMap { MnotePenPhase(rawValue: $0.phase) } }
 
 @Suite struct InputTests {
     @Test func partialAcceptanceKeepsOrderAndReleases() {
@@ -19,20 +19,20 @@ private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compact
             taken += batch.prefix(n)
             return n
         }
-        queue.append([sample(.down, 1), sample(.move, 2), sample(.move, 3)])
+        queue.append([sample(MnotePenPhase_Down, 1), sample(MnotePenPhase_Move, 2), sample(MnotePenPhase_Move, 3)])
         let first = queue.flush(push)
         #expect(!first)
-        queue.append([sample(.up, 4), sample(.down, 5)])
+        queue.append([sample(MnotePenPhase_Up, 4), sample(MnotePenPhase_Down, 5)])
         limits = [2, 1]
         let second = queue.flush(push)
         #expect(second)
         #expect(taken.map(\.time_s) == [1, 2, 3, 4, 5])
-        #expect(phases(taken) == [.down, .move, .move, .up, .down])
+        #expect(phases(taken) == [MnotePenPhase_Down, MnotePenPhase_Move, MnotePenPhase_Move, MnotePenPhase_Up, MnotePenPhase_Down])
     }
 
     @Test func largePushesAreSplit() {
         var queue = PenQueue()
-        queue.append([sample(.down, 0)] + (1...9000).map { sample(.move, Double($0)) } + [sample(.up, 9001)])
+        queue.append([sample(MnotePenPhase_Down, 0)] + (1...9000).map { sample(MnotePenPhase_Move, Double($0)) } + [sample(MnotePenPhase_Up, 9001)])
         var sizes: [Int] = []
         var last: MnotePenSample?
         queue.flush {
@@ -41,44 +41,44 @@ private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compact
             return $0.count
         }
         #expect(sizes == [4096, 4096, 810])
-        #expect(last?.phase == PenPhase.up.rawValue)
+        #expect(last?.phase == MnotePenPhase_Up.rawValue)
     }
 
     @Test func aDeadDocumentDoesNotLoseDownAndUp() {
         var queue = PenQueue()
-        queue.append([sample(.down, 0)] + (1...20000).map { sample(.move, Double($0)) } + [sample(.up, 20001)])
+        queue.append([sample(MnotePenPhase_Down, 0)] + (1...20000).map { sample(MnotePenPhase_Move, Double($0)) } + [sample(MnotePenPhase_Up, 20001)])
         queue.flush { _ in 0 }
-        #expect(phases(queue.pending) == [.down, .up])
+        #expect(phases(queue.pending) == [MnotePenPhase_Down, MnotePenPhase_Up])
     }
 
     @Test func streamIsKeptWellFormed() {
         var queue = PenQueue()
         queue.append([
-            sample(.up, 0), sample(.move, 1), sample(.cancel, 2), sample(.down, 3), sample(.hover, 4),
-            sample(.down, 5), sample(.up, 6),
+            sample(MnotePenPhase_Up, 0), sample(MnotePenPhase_Move, 1), sample(MnotePenPhase_Cancel, 2), sample(MnotePenPhase_Down, 3), sample(MnotePenPhase_Hover, 4),
+            sample(MnotePenPhase_Down, 5), sample(MnotePenPhase_Up, 6),
         ])
         // Orphans dropped, moves without a down are hovering, cancel ends a hover, a lost release cancels.
-        #expect(phases(queue.pending) == [.hover, .cancel, .down, .cancel, .down, .up])
+        #expect(phases(queue.pending) == [MnotePenPhase_Hover, MnotePenPhase_Cancel, MnotePenPhase_Down, MnotePenPhase_Cancel, MnotePenPhase_Down, MnotePenPhase_Up])
     }
 
     @Test func cancelOnlyWhileDown() {
         var queue = PenQueue()
         queue.cancel(time: 1)
         #expect(queue.pending.isEmpty)
-        queue.append([sample(.down, 1)])
+        queue.append([sample(MnotePenPhase_Down, 1)])
         queue.cancel(time: 2)
         queue.cancel(time: 3)
-        #expect(phases(queue.pending) == [.down, .cancel])
+        #expect(phases(queue.pending) == [MnotePenPhase_Down, MnotePenPhase_Cancel])
         #expect(!queue.isDown)
     }
 
     @Test func badValuesDoNotPoisonTheBatch() {
         var queue = PenQueue()
-        var bad = sample(.move, 2)
+        var bad = sample(MnotePenPhase_Move, 2)
         bad.x = .nan
-        var noPressure = sample(.move, 3)
+        var noPressure = sample(MnotePenPhase_Move, 3)
         noPressure.pressure = .infinity
-        queue.append([sample(.down, 1), bad, noPressure])
+        queue.append([sample(MnotePenPhase_Down, 1), bad, noPressure])
         #expect(queue.pending.map(\.time_s) == [1, 3])
         #expect(queue.pending[1].pressure == 0.5)
     }
@@ -87,7 +87,7 @@ private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compact
         let controller = try CanvasController(source: FakeSource())
         controller.startRecording()
         let now = CanvasClock.now()
-        controller.input([sample(.down, now), sample(.up, now + 0.01)])
+        controller.input([sample(MnotePenPhase_Down, now), sample(MnotePenPhase_Up, now + 0.01)])
         let recording = controller.stopRecording()
         let replayed = recording.samples(startingAt: 100)
         #expect(replayed.map(\.phase) == [0, 2])
@@ -105,8 +105,8 @@ private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compact
         let got = source.state.withLock { $0.samples }
         #expect(got.count == 40)
         #expect(got.map(\.time_s) == got.map(\.time_s).sorted())
-        #expect(got.filter { $0.phase == PenPhase.down.rawValue }.count == 2)
-        #expect(got.filter { $0.phase == PenPhase.up.rawValue }.count == 2)
+        #expect(got.filter { $0.phase == MnotePenPhase_Down.rawValue }.count == 2)
+        #expect(got.filter { $0.phase == MnotePenPhase_Up.rawValue }.count == 2)
     }
 }
 
@@ -114,10 +114,10 @@ private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compact
     /// Item 8: a hover preview is ended by cancel.
     @Test func cancelPassesWhileHovering() {
         var queue = PenQueue()
-        queue.append([MnotePenSample(time: 1, x: 0, y: 0, phase: .hover)])
+        queue.append([MnotePenSample(time: 1, x: 0, y: 0, phase: MnotePenPhase_Hover)])
         queue.cancel(time: 2)
         queue.cancel(time: 3)
-        #expect(queue.pending.map(\.phase) == [PenPhase.hover.rawValue, PenPhase.cancel.rawValue])
+        #expect(queue.pending.map(\.phase) == [MnotePenPhase_Hover.rawValue, MnotePenPhase_Cancel.rawValue])
         #expect(!queue.isDown)
     }
 }
@@ -131,5 +131,32 @@ private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compact
         let lags = source.state.withLock { $0.lags }.sorted()
         #expect(lags.count == 240)
         #expect(lags[lags.count / 2] < 0.003, "median lag \(lags[lags.count / 2])")
+    }
+}
+
+@Suite struct SelectionDragTests {
+    private func sample(_ phase: MnotePenPhase, _ x: Double) -> MnotePenSample {
+        MnotePenSample(time: CanvasClock.now(), x: x, y: 0, phase: phase, tool: MnoteTool_Mouse)
+    }
+
+    /// While a selection (a highlight group) is dragged, an engine which has not caught up only gets the
+    /// newest position. Strokes get every sample.
+    @Test(arguments: [true, false])
+    func movesAreCoalescedOnlyWhileDraggingASelection(selected: Bool) throws {
+        let source = FakeSource()
+        let controller = try CanvasController(source: source)
+        var view = MnoteFrameView()
+        view.seq = 1
+        view.group_count = selected ? 1 : 0
+        source.state.withLock { $0.frame = FakeFrame(view) }
+        _ = controller.render(into: { nil }, targetTime: 0)
+
+        controller.input([sample(MnotePenPhase_Down, 0)])
+        for x in 1...3 { controller.input([sample(MnotePenPhase_Move, Double(x))]) }
+        #expect(source.state.withLock { $0.samples.map(\.x) } == (selected ? [0] : [0, 1, 2, 3]))
+        _ = controller.render(into: { nil }, targetTime: 0)
+        #expect(source.state.withLock { $0.samples.map(\.x) } == (selected ? [0, 3] : [0, 1, 2, 3]))
+        controller.input([sample(MnotePenPhase_Up, 4)])
+        #expect(source.state.withLock { $0.samples.map(\.phase).last } == MnotePenPhase_Up.rawValue)
     }
 }

@@ -19,7 +19,7 @@ targets:
     type: application
     platform: macOS
     deploymentTarget: "26.0"
-    sources: [Sources]
+    sources: &sources [Sources, ../Tests/MnoteCanvasTests/SelectionHandles.swift]
     dependencies:
       - package: MnoteCanvas
       - package: MnoteEngine
@@ -31,7 +31,7 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "26.0"
-    sources: [Sources]
+    sources: *sources
     dependencies:
       - package: MnoteCanvas
       - package: MnoteEngine

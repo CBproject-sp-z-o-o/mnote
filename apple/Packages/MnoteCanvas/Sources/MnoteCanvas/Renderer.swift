@@ -100,6 +100,8 @@ public final class CanvasRenderer {
     var uploadSeconds = 0.003
 
     public private(set) var lastUploadedImages = 0
+    var overlayGroupsBuilt: Int { overlay.groupsBuilt }
+
     public var textureBytes: Int {
         cache.usedBytes + overlay.bytes + scratch.reduce(0) { $0 + $1.width * $1.height * 4 }
     }
@@ -155,7 +157,7 @@ public final class CanvasRenderer {
         generation += 1
         drawListValid = false
 
-        let view = frame.view
+        frame.withView { view in
         // Everything the next picture uses is marked before anything is uploaded, which may evict.
         for image in UnsafeBufferPointer(start: view.images, count: view.image_count) {
             _ = cache.use(image.id, generation: generation)
@@ -163,12 +165,16 @@ public final class CanvasRenderer {
         for placed in shown.values {
             for image in placed { _ = cache.use(image.id, generation: generation) }
         }
+        }
         queueMissing(camera)
     }
 
     /// Queue the images of the frame which are not in the cache, visible ones first.
     private func queueMissing(_ camera: CanvasCamera) {
-        guard let view = frame?.view else { return }
+        frame?.withView { queueMissing($0, camera) }
+    }
+
+    private func queueMissing(_ view: MnoteFrameView, _ camera: CanvasCamera) {
         let images = UnsafeBufferPointer(start: view.images, count: view.image_count)
         let viewport = camera.viewport
         var visible: [Int] = [], rest: [Int] = []
@@ -241,7 +247,10 @@ public final class CanvasRenderer {
         drawListValid = true
         commands = []
         instances = nil
-        guard let view = frame?.view else { return }
+        frame?.withView { buildDrawList($0) }
+    }
+
+    private func buildDrawList(_ view: MnoteFrameView) {
         let images = UnsafeBufferPointer(start: view.images, count: view.image_count)
 
         var data: [ImageInstance] = []
@@ -330,7 +339,11 @@ public final class CanvasRenderer {
 
     private func encodeUploads(_ commandBuffer: any MTLCommandBuffer) {
         lastUploadedImages = 0
-        guard !uploads.isEmpty, let view = frame?.view else { return }
+        guard !uploads.isEmpty else { return }
+        frame?.withView { encodeUploads($0, commandBuffer) }
+    }
+
+    private func encodeUploads(_ view: MnoteFrameView, _ commandBuffer: any MTLCommandBuffer) {
         let state = signposter.beginInterval("upload")
         defer { signposter.endInterval("upload", state) }
 
@@ -399,8 +412,8 @@ public final class CanvasRenderer {
             viewport: viewport)
 
         let groups = encodeGroups(commandBuffer, uniform: uniform, camera: camera, target: target)
-        if let view = frame?.view {
-            overlay.prepare(view, camera: camera, width: target.width, height: target.height, commands: commandBuffer)
+        frame?.withView {
+            overlay.prepare($0, camera: camera, width: target.width, height: target.height, commands: commandBuffer)
         }
 
         let pass = MTLRenderPassDescriptor()
@@ -411,7 +424,7 @@ public final class CanvasRenderer {
         pass.colorAttachments[0].clearColor = MTLClearColor(red: bg.x, green: bg.y, blue: bg.z, alpha: bg.w)
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
 
-        if let view = frame?.view {
+        frame?.withView { view in
             let doc = DocumentRect(view.page.doc_bounds)
             func pixels(_ p: SIMD2<Double>) -> SIMD2<Double> { (p * camera.zoom - camera.offset) * camera.scale }
             let lo = pixels(doc.min), hi = pixels(doc.max)

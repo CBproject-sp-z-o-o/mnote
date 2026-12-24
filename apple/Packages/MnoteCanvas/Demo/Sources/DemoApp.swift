@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 ///   --replay N      replay N synthetic strokes
 ///   --bench         measure inking, then panning and zooming
 ///   --select        select everything, to show the overlay
+///   --manipulate    select everything, then measure dragging, rotating and resizing it
 ///   --hud           debug overlay
 ///   --snapshot PATH write a PNG of the canvas
 ///   --out PATH      write the report there too
@@ -113,6 +114,7 @@ final class DemoModel {
                 _ = document.handle.selectAll()
                 try await Task.sleep(for: .seconds(1))
             }
+            if arguments.has("--manipulate") { try await manipulate(controller, document) }
             if arguments.has("--bench") { try await bench(controller) }
             if let path = arguments.value("--snapshot") {
                 try snapshot(controller, to: URL(filePath: path))
@@ -125,6 +127,80 @@ final class DemoModel {
             log("failed: \(error)")
             if arguments.has("--quit") { exit(1) }
         }
+    }
+
+    /// Drag, rotate and resize all strokes with the pen, as a user would with the selector.
+    private func manipulate(_ controller: CanvasController, _ document: EngineDocument) async throws {
+        _ = document.handle.setPenStyle(style: .selector)
+        let started = CanvasClock.now()
+        _ = document.handle.selectAll()
+        _ = try await document.handle.flush()
+        log(String(format: "select all %.0f ms", (CanvasClock.now() - started) * 1000))
+        try await Task.sleep(for: .seconds(2))
+
+        for name in ["drag", "rotate", "resize"] {
+            func handles() -> SelectionHandles? {
+                document.frame()?.withView { SelectionHandles($0, camera: controller.camera) }
+            }
+            // Bring the handle into view: the engine scrolls by itself when the pen leaves it.
+            let middle = controller.camera.size / 2
+            if name != "drag", let h = handles() {
+                controller.scroll(by: (name == "rotate" ? h.rotate : h.bottomRight) - middle - [100, 0])
+                try await Task.sleep(for: .seconds(2))
+            }
+            guard let h = handles() else {
+                log("\(name): no selection handles")
+                return
+            }
+            let from =
+                name == "drag" ? SIMD2(h.inside.x - 100, middle.y) : name == "rotate" ? h.rotate : h.bottomRight
+            var recording = PenRecording()
+            let samples = 960
+            for i in 0...samples + 1 {
+                // Around a circle, twice.
+                let a = Double(min(i, samples)) / Double(samples) * 4 * .pi
+                let p = from + [sin(a) * 60, (cos(a) - 1) * 60]
+                let phase =
+                    i == 0 ? MnotePenPhase_Down : i > samples ? MnotePenPhase_Up : MnotePenPhase_Move
+                recording.record(
+                    [MnotePenSample(time_s: Double(i) / 240, x: p.x, y: p.y, pressure: 0.5, tilt_x: 0, tilt_y: 0,
+                        phase: phase.rawValue, tool: MnoteTool_Mouse.rawValue, modifiers: 0)],
+                    start: 0)
+            }
+            log("\(name): from \(from), \(Self.selection(document)) offset \(controller.camera.offset)")
+            controller.resetStatistics()
+            let begin = CanvasClock.now()
+            // Where the selection is in the middle of the gesture.
+            let probe = Task {
+                try await Task.sleep(for: .seconds(1))
+                log("\(name) midway: \(Self.selection(document))")
+            }
+            await EventReplayer.replay(recording, into: controller)
+            _ = await probe.result
+            _ = try await document.handle.flush()
+            try await Task.sleep(for: .seconds(0.3))
+            log(String(format: "== %@ (%.1f s)\n", name, CanvasClock.now() - begin) + controller.statistics.summary)
+            try await Task.sleep(for: .seconds(2))
+            log("\(name) done: \(Self.selection(document)) offset \(controller.camera.offset)")
+        }
+    }
+
+    /// The selection rectangle in document coordinates, and the number of groups.
+    private static func selection(_ document: EngineDocument) -> String {
+        document.frame()?.withView { view in
+            var best = "none"
+            var area = 0.0
+            for item in UnsafeBufferPointer(start: view.items, count: view.item_count)
+            where item.kind == MnoteOverlayKind_Stroke.rawValue && item.path_len == 5 {
+                let a = view.path[item.path_start].points, b = view.path[item.path_start + 2].points
+                let (w, h) = (abs(b.0 - a.0), abs(b.1 - a.1))
+                if w * h > area {
+                    area = w * h
+                    best = String(format: "selection %.0f,%.0f %.0fx%.0f", a.0, a.1, w, h)
+                }
+            }
+            return "\(best), \(view.group_count) groups"
+        } ?? "no frame"
     }
 
     private func bench(_ controller: CanvasController) async throws {

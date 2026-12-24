@@ -65,10 +65,22 @@ fragment float4 maskFragment(ImageVarying in [[stage_in]], texture2d<float> mask
 }
 
 struct Segment {
-    float2 a, b;                        // relative to the run's origin
+    float2 a, b;                        // relative to the chunk's origin
     float startExtension, endExtension; // half widths, negative for a round end
     uint item;
 };
+
+// From a chunk to pixels. Widths are not transformed, only scaled to pixels.
+struct Transform {
+    float2 x, y, t, viewport;
+    float pixels;
+};
+
+static float2 place(float2 p, constant Transform &m) { return m.x * p.x + m.y * p.y + m.t; }
+
+static float4 clip_space(float2 p, constant Transform &m) {
+    return float4(p.x / m.viewport.x * 2 - 1, 1 - p.y / m.viewport.y * 2, 0, 1);
+}
 
 struct SegmentVarying {
     float4 position [[position]];
@@ -80,23 +92,24 @@ struct SegmentVarying {
 
 vertex SegmentVarying segmentVertex(uint v [[vertex_id]], uint i [[instance_id]],
                                     const device Segment *segments [[buffer(0)]],
-                                    constant Camera &camera [[buffer(1)]],
+                                    constant Transform &m [[buffer(1)]],
                                     const device float *widths [[buffer(2)]]) {
     Segment segment = segments[i];
-    float2 a = segment.a * camera.scale + camera.translate;
-    float2 b = segment.b * camera.scale + camera.translate;
+    float2 a = place(segment.a, m);
+    float2 b = place(segment.b, m);
     float2 d = b - a;
     float length_ = length(d);
     float2 along = length_ > 0 ? d / length_ : float2(1, 0);
     float2 across = float2(-along.y, along.x);
-    float h = widths[segment.item] * camera.scale.x;
+    float h = widths[segment.item] * m.pixels;
     float2 ends = float2(segment.startExtension < 0 ? -1.0 : segment.startExtension * h,
                          segment.endExtension < 0 ? -1.0 : segment.endExtension * h);
-    float2 pad = float2(segment.startExtension < 0 ? h : ends.x, segment.endExtension < 0 ? h : ends.y) + 1.0;
+    // No pixel further than half a pixel outside has any coverage.
+    float2 pad = float2(segment.startExtension < 0 ? h : ends.x, segment.endExtension < 0 ? h : ends.y) + 0.5;
     float2 corner = corners[v];
     SegmentVarying out;
-    out.local = float2(mix(-pad.x, length_ + pad.y, corner.x), mix(-h - 1.0, h + 1.0, corner.y));
-    out.position = ndc(a + along * out.local.x + across * out.local.y, camera);
+    out.local = float2(mix(-pad.x, length_ + pad.y, corner.x), mix(-h - 0.5, h + 0.5, corner.y));
+    out.position = clip_space(a + along * out.local.x + across * out.local.y, m);
     out.length = length_;
     out.half_width = h;
     out.ends = ends;
@@ -123,16 +136,47 @@ fragment float4 segmentFragment(SegmentVarying in [[stage_in]]) {
     return float4(coverage);
 }
 
-vertex float4 fanVertex(uint v [[vertex_id]], const device float2 *points [[buffer(0)]],
-                        constant Camera &camera [[buffer(1)]]) {
-    return ndc(points[v] * camera.scale + camera.translate, camera);
+struct Box {
+    float2 origin, right, down;
+};
+
+struct BoxVarying {
+    float4 position [[position]];
+    float2 distance;                     // pixels from the middle, across each pair of edges
+    float2 half_size [[flat]];
+};
+
+vertex BoxVarying boxVertex(uint v [[vertex_id]], uint i [[instance_id]],
+                            const device Box *boxes [[buffer(0)]], constant Transform &m [[buffer(1)]]) {
+    Box box = boxes[i];
+    float2 origin = place(box.origin, m);
+    float2 right = m.x * box.right.x + m.y * box.right.y;
+    float2 down = m.x * box.down.x + m.y * box.down.y;
+    float area = abs(right.x * down.y - right.y * down.x);
+    // The distance between the edges, also of a sheared box.
+    float2 size = float2(area / max(length(down), 1e-6), area / max(length(right), 1e-6));
+    float2 pad = 0.5 / max(size, 1e-3);
+    float2 s = mix(-pad, 1 + pad, corners[v]);
+    BoxVarying out;
+    out.position = clip_space(origin + right * s.x + down * s.y, m);
+    out.distance = (s - 0.5) * size;
+    out.half_size = size / 2;
+    return out;
 }
 
-// Also marks clips: a rectangle given in the run's coordinates.
+fragment float4 boxFragment(BoxVarying in [[stage_in]]) {
+    return float4(across_line(in.distance.x, in.half_size.x) * across_line(in.distance.y, in.half_size.y));
+}
+
+vertex float4 fanVertex(uint v [[vertex_id]], const device float2 *points [[buffer(0)]],
+                        constant Transform &m [[buffer(1)]]) {
+    return clip_space(place(points[v], m), m);
+}
+
+// Also marks clips: a rectangle given in the coordinates of the transform.
 vertex float4 coverVertex(uint v [[vertex_id]], constant float4 &rect [[buffer(0)]],
-                          constant Camera &camera [[buffer(1)]]) {
-    float2 p = mix(rect.xy, rect.zw, corners[v]);
-    return ndc(p * camera.scale + camera.translate, camera);
+                          constant Transform &m [[buffer(1)]]) {
+    return clip_space(place(mix(rect.xy, rect.zw, corners[v]), m), m);
 }
 
 fragment float4 coverFragment() { return float4(1.0); }

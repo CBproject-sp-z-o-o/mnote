@@ -9,6 +9,7 @@ import AppKit
 /// A frame of white square images of `side` pixels in a row, 20 units wide, 30 apart.
 nonisolated final class ImagesFrame: CanvasFrame, @unchecked Sendable {
     let view: MnoteFrameView
+    func withView<R>(_ body: (MnoteFrameView) throws -> R) rethrows -> R { try withExtendedLifetime(self) { try body(view) } }
     private let images: UnsafeMutableBufferPointer<MnoteImage>
     private let bytes: UnsafeMutablePointer<UInt8>
 
@@ -50,39 +51,81 @@ nonisolated final class ImagesFrame: CanvasFrame, @unchecked Sendable {
     }
 }
 
-/// A frame with one overlay line.
+/// A frame with one overlay line, optionally as a group. `origin` moves it together with the page.
 nonisolated final class OverlayLine: CanvasFrame, @unchecked Sendable {
     let view: MnoteFrameView
-    private let items = UnsafeMutableBufferPointer<MnoteOverlayItem>.allocate(capacity: 1)
-    private let path = UnsafeMutableBufferPointer<MnotePathElement>.allocate(capacity: 2)
+    func withView<R>(_ body: (MnoteFrameView) throws -> R) rethrows -> R { try withExtendedLifetime(self) { try body(view) } }
+    private let items = UnsafeMutableBufferPointer<MnoteOverlayItem>.allocate(capacity: 2)
+    private let path = UnsafeMutableBufferPointer<MnotePathElement>.allocate(capacity: 7)
+    private let content = UnsafeMutablePointer<MnoteGroupContent>.allocate(capacity: 1)
+    private let groups = UnsafeMutablePointer<MnoteGroup>.allocate(capacity: 1)
 
-    init(seq: UInt64) {
-        var item = MnoteOverlayItem()
-        item.kind = MnoteOverlayKind_Stroke.rawValue
-        item.color = MnoteColor(r: 0, g: 0, b: 1, a: 0.5)
-        item.stroke_width = 4
-        item.path_len = 2
-        items.initialize(repeating: item)
-        var move = MnotePathElement(), line = MnotePathElement()
-        move.verb = MnotePathVerb_Move.rawValue
-        move.points = (10, 50, 0, 0, 0, 0)
-        line.verb = MnotePathVerb_Line.rawValue
-        line.points = (190, 50, 0, 0, 0, 0)
-        _ = path.initialize(from: [move, line])
+    init(seq: UInt64, group: UInt64? = nil, shift: SIMD2<Double> = .zero, origin: SIMD2<Double> = .zero) {
+        var line = MnoteOverlayItem()
+        line.kind = MnoteOverlayKind_Stroke.rawValue
+        line.color = MnoteColor(r: 0, g: 0, b: 1, a: 0.5)
+        line.stroke_width = 4
+        line.cap = 1
+        line.join = 1
+        line.path_len = 3
+        var box = line
+        box.kind = MnoteOverlayKind_Fill.rawValue
+        box.path_start = 3
+        box.path_len = 4
+        items[0] = line
+        items[1] = box
+        // In a group the paths are local and the transform carries the position.
+        let at = group == nil ? origin + shift : .zero
+        func element(_ verb: MnotePathVerb, _ x: Double, _ y: Double) -> MnotePathElement {
+            var e = MnotePathElement()
+            e.verb = verb.rawValue
+            e.points = (x + at.x, y + at.y, 0, 0, 0, 0)
+            return e
+        }
+        _ = path.initialize(from: [
+            element(MnotePathVerb_Move, 3, 5), element(MnotePathVerb_Line, 17, 12), element(MnotePathVerb_Line, 30, 4),
+            // A triangle, for the stencil.
+            element(MnotePathVerb_Move, 5, 8), element(MnotePathVerb_Line, 25, 14), element(MnotePathVerb_Line, 8, 15),
+            element(MnotePathVerb_Close, 0, 0),
+        ])
         var v = MnoteFrameView()
         v.seq = seq
-        v.page.doc_bounds = MnoteRect(x: 0, y: 0, width: 4000, height: 4000)
+        v.page.doc_bounds = MnoteRect(x: origin.x - 100, y: origin.y - 100, width: 4000, height: 4000)
         v.page.background = MnoteColor(r: 1, g: 1, b: 1, a: 1)
-        v.items = UnsafePointer(items.baseAddress)
-        v.item_count = 1
         v.path = UnsafePointer(path.baseAddress)
-        v.path_count = 2
+        v.path_count = 7
+        v.items = UnsafePointer(items.baseAddress)
+        v.item_count = 2
+        if let group {
+            var c = MnoteGroupContent()
+            c.items = UnsafePointer(items.baseAddress)
+            c.item_count = 2
+            c.path = UnsafePointer(path.baseAddress)
+            c.path_count = 7
+            content.initialize(to: c)
+            let t = origin + shift
+            groups.initialize(to: MnoteGroup(id: group, transform: (1, 0, 0, 1, t.x, t.y), content: UnsafePointer(content)))
+            var item = MnoteOverlayItem()
+            item.kind = MnoteOverlayKind_Group.rawValue
+            let outer = UnsafeMutablePointer<MnoteOverlayItem>.allocate(capacity: 1)
+            outer.initialize(to: item)
+            owned = outer
+            v.items = UnsafePointer(outer)
+            v.item_count = 1
+            v.groups = UnsafePointer(groups)
+            v.group_count = 1
+        }
         view = v
     }
+
+    private var owned: UnsafeMutablePointer<MnoteOverlayItem>?
 
     deinit {
         items.deallocate()
         path.deallocate()
+        content.deallocate()
+        groups.deallocate()
+        owned?.deallocate()
     }
 }
 
@@ -213,7 +256,7 @@ func renderPixels(_ renderer: CanvasRenderer, _ camera: CanvasCamera) throws -> 
         pen.rightMouseDragged(with: event(.rightMouseDragged))
         pen.rightMouseUp(with: event(.rightMouseUp))
         #expect(controller.isPenDown)
-        #expect(phases == [PenPhase.down.rawValue])
+        #expect(phases == [MnotePenPhase_Down.rawValue])
         pen.mouseUp(with: event(.leftMouseUp))
         #expect(!controller.isPenDown)
     }
@@ -222,7 +265,7 @@ func renderPixels(_ renderer: CanvasRenderer, _ camera: CanvasCamera) throws -> 
         pen.mouseDown(with: event(.leftMouseDown))
         pen.mouseDown(with: event(.leftMouseDown))
         #expect(controller.isPenDown)
-        #expect(phases == [PenPhase.down.rawValue, PenPhase.cancel.rawValue, PenPhase.down.rawValue])
+        #expect(phases == [MnotePenPhase_Down.rawValue, MnotePenPhase_Cancel.rawValue, MnotePenPhase_Down.rawValue])
         pen.mouseUp(with: event(.leftMouseUp))
         pen.rightMouseDown(with: event(.rightMouseDown))
         pen.mouseDown(with: event(.leftMouseDown))
@@ -239,14 +282,14 @@ func renderPixels(_ renderer: CanvasRenderer, _ camera: CanvasCamera) throws -> 
         let object: Any = name == NSApplication.didResignActiveNotification ? NSApplication.shared : window
         NotificationCenter.default.post(name: name, object: object)
         #expect(!controller.isPenDown)
-        #expect(phases.last == PenPhase.cancel.rawValue)
+        #expect(phases.last == MnotePenPhase_Cancel.rawValue)
     }
 
     @Test func barrelButtonWhileHoveringIsAShortcutOnly() {
         pen.rightMouseDown(with: tabletEvent(.rightMouseDown, button: .right, pressure: 0))
         pen.rightMouseUp(with: tabletEvent(.rightMouseUp, button: .right, pressure: 0))
         #expect(shortcuts.keys == [.stylusPrimaryButton])
-        #expect(!phases.contains(PenPhase.down.rawValue))
+        #expect(!phases.contains(MnotePenPhase_Down.rawValue))
     }
 
     /// Item 6.
@@ -273,7 +316,7 @@ func renderPixels(_ renderer: CanvasRenderer, _ camera: CanvasCamera) throws -> 
     @Test func leavingTheViewEndsHover() {
         view.mouseMoved(with: event(.mouseMoved))
         view.mouseExited(with: event(.mouseMoved))
-        #expect(phases == [PenPhase.hover.rawValue, PenPhase.cancel.rawValue])
+        #expect(phases == [MnotePenPhase_Hover.rawValue, MnotePenPhase_Cancel.rawValue])
     }
 }
 #endif

@@ -5,6 +5,7 @@ import Synchronization
 /// A frame built in Swift.
 nonisolated final class FakeFrame: CanvasFrame, @unchecked Sendable {
     let view: MnoteFrameView
+    func withView<R>(_ body: (MnoteFrameView) throws -> R) rethrows -> R { try withExtendedLifetime(self) { try body(view) } }
 
     init(_ view: MnoteFrameView) { self.view = view }
 }

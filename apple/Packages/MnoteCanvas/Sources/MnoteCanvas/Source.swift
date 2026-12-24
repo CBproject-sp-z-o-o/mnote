@@ -1,8 +1,9 @@
 public import MnoteEngine
 
-/// An immutable snapshot of what to draw. All pointers of `view` live as long as the object.
+/// An immutable snapshot of what to draw.
 public nonisolated protocol CanvasFrame: AnyObject, Sendable {
-    var view: MnoteFrameView { get }
+    /// The pointers of the view are valid only inside `body`.
+    func withView<R>(_ body: (MnoteFrameView) throws -> R) rethrows -> R
 }
 
 /// Where the canvas gets frames from and sends input to. `EngineDocument` in the app.
@@ -13,6 +14,12 @@ public nonisolated protocol CanvasSource: AnyObject, Sendable {
     func canvasSetCamera(_ camera: MnoteCamera) -> UInt64
     func canvasTick(targetTime: Double)
     func canvasFrame(after sequence: UInt64) -> (any CanvasFrame)?
+    /// Called once, before the first frame.
+    func canvasPrepare()
+}
+
+extension CanvasSource {
+    public nonisolated func canvasPrepare() {}
 }
 
 nonisolated extension Frame: CanvasFrame {}
@@ -26,6 +33,9 @@ nonisolated extension EngineDocument: CanvasSource {
     public func canvasSetCamera(_ camera: MnoteCamera) -> UInt64 { setCamera(camera) }
 
     public func canvasTick(targetTime: Double) { tick(targetTime: targetTime) }
+
+    /// The highlight of a selection comes as a group, built once and then only moved.
+    public func canvasPrepare() { _ = handle.setOverlayGroups(enabled: true) }
 
     public func canvasFrame(after sequence: UInt64) -> (any CanvasFrame)? { frame(after: sequence) }
 }
