@@ -64,7 +64,7 @@ run() {
     launch "$@"
     wait_for '^@ END$' 180
     kill_app
-    grep -E '^@ (report|hash|drafts|verify|error|windows|failed)' "$out" | sed 's/^/  /'
+    grep -E '^@ (report|hash|drafts|verify|error|windows|failed|prompt|strokes|all|second|name)' "$out" | sed 's/^/  /'
 }
 
 check() { # check "<description>" <command...>
@@ -80,6 +80,9 @@ check() { # check "<description>" <command...>
 
 has() { grep -Eq "$1" "$out"; }
 lacks() { ! grep -Eq "$1" "$out"; }
+# nth <kind> <n>: the n-th line the app printed for that command.
+nth() { grep -E "^@ $1 " "$out" | sed -n "$2p"; }
+is() { [[ "$(nth "$1" "$2")" =~ $3 ]]; }
 hash_of() { sed -n "s/^@ hash \([0-9a-f]*\) $1\$/\1/p" "$out" | head -1; }
 
 # put <host file> <name in the app's temporary folder>
@@ -93,7 +96,11 @@ put() {
     fi
 }
 
-fresh() { run "clearDrafts; resetDefaults; remove g; mkdir g" >/dev/null; }
+fresh() {
+    local documents=
+    [ "$mode" = sim ] && documents="; clearDocuments"
+    run "clearDrafts; resetDefaults; remove g; mkdir g$documents" >/dev/null
+}
 
 test_save_reopen() {
     fresh
@@ -185,13 +192,13 @@ test_older_file() {
     check "unchanged after kill -9" [ "$(hash_of old.rnote)" = "$original" ]
     run "report; save; close; hash g" -mnoteRecover yes
     check "unchanged after recovery and close" [ "$(hash_of old.rnote)" = "$original" ]
-    run "clearDrafts; open g/old.rnote; draw 1; sleep 1; choose upgrade; report; hash g"
+    run "clearDrafts; open g/old.rnote; draw 1; sleep 1; save; click Save as 0.15; sleep 2; report; hash g"
     check "upgrade rewrites the file" [ "$(hash_of old.rnote)" != "$original" ]
     check "and keeps a backup" has "@ hash $original .*backup"
     check "no longer locked" has 'locked=false'
     fresh
     put "$fixture" g/old.rnote
-    run "open g/old.rnote; draw 1; sleep 1; choose copy g/copy.rnote; report; hash g"
+    run "open g/old.rnote; draw 1; sleep 1; save; panel g/copy.rnote; click Save a Copy…; sleep 2; report; hash g"
     check "the window moves on to the copy, unlocked" has 'report .*locked=false'
     check "save a copy leaves the original" [ "$(hash_of old.rnote)" = "$original" ]
     check "and writes the copy" has ' copy.rnote$'
@@ -204,8 +211,8 @@ test_errors() {
     run "hash g; open g/bad.rnote; hash g"
     check "malformed file gives an error" has 'failed open'
     check "and is left as it was" [ "$(grep -c "$(hash_of bad.rnote)" "$out")" -eq 2 ]
-    run "mkdir g/ro; new; draw 1; saveAs g/ro/x.rnote; readonly g/ro 1; draw 1; save; sleep 5; drafts; hash g/ro; readonly g/ro 0"
-    check "unwritable folder: save fails" has 'failed save'
+    run "mkdir g/ro; new; draw 1; saveAs g/ro/x.rnote; readonly g/ro 1; draw 1; save; sleep 5; drafts; strokes g/ro/x.rnote; readonly g/ro 0"
+    check "unwritable folder: save fails" has 'strokes x.rnote 1$'
     check "and the draft has both strokes" has 'drafts \[.*:2'
 }
 
@@ -219,6 +226,211 @@ open g/a.rnote; external g/a.rnote g/b.rnote; activate; sleep 3; report"
     check "and does not overwrite the other version" [ "$(grep -c "$(hash_of c.rnote) a.rnote" "$out")" -eq 2 ]
 }
 
+# a.rnote with 1 stroke, b.rnote with 7.
+two_files() {
+    fresh
+    run "new; draw 1; saveAs g/a.rnote; close; new; draw 7; saveAs g/b.rnote; close" >/dev/null
+}
+
+# Another application writes through a file coordinator while we have the file open.
+test_coordinated() {
+    local kind ext
+    for kind in write replace merge; do
+        ext="external g/a.rnote g/b.rnote $kind; sleep 3"
+        two_files
+        run "open g/a.rnote; $ext; prompt; report"
+        check "$kind, clean: theirs is loaded without a question" is report 1 'strokes=7 .*dirty=false'
+        check "$kind, clean: no question" has '^@ prompt none'
+        two_files
+        run "open g/a.rnote; draw 3; $ext; prompt; report; strokes g/a.rnote; drafts; click Keep Mine; sleep 2; report; strokes g/a.rnote; drafts"
+        check "$kind, dirty: asks" is prompt 1 'changed by another application'
+        check "$kind, dirty: ours in memory, theirs in the file" is report 1 'strokes=4 .*status=conflict'
+        check "$kind, dirty: theirs untouched" is strokes 1 ' 7$'
+        check "$kind, dirty: ours in a draft" is drafts 1 ':4"\]'
+        check "$kind, Keep Mine: ours in the file" is strokes 2 ' 4$'
+        check "$kind, Keep Mine: draft gone" is drafts 2 '\[\]'
+        two_files
+        run "open g/a.rnote; draw 3; $ext; click Reload; sleep 2; report; strokes g/a.rnote; drafts"
+        check "$kind, Reload: theirs" is report 1 'strokes=7 .*dirty=false'
+        check "$kind, Reload: draft gone" is drafts 1 '\[\]'
+        two_files
+        run "open g/a.rnote; draw 3; $ext; panel g/copy.rnote; click Save a Copy…; sleep 2; strokes g/copy.rnote; strokes g/a.rnote; report; drafts"
+        check "$kind, Save a Copy: ours in the copy" is strokes 1 'copy.rnote 4$'
+        check "$kind, Save a Copy: theirs stays" is strokes 2 ' 7$'
+        check "$kind, Save a Copy: nothing left over" is drafts 1 '\[\]'
+        two_files
+        if [ "$mode" = sim ]; then
+            # The back button does not ask: the draft stays and becomes a file at the next open.
+            run "open g/a.rnote; draw 3; $ext; click Cancel; save; prompt; click Cancel; close; strokes g/a.rnote; drafts; open g/a.rnote; report; error; strokes ../Documents/a (recovered).rnote; drafts"
+            check "$kind, Save asks again" is prompt 1 'changed by another application'
+            check "$kind, cancelled and closed: theirs untouched" is strokes 1 ' 7$'
+            check "$kind, cancelled and closed: draft kept" is drafts 1 ':4"\]'
+            check "$kind, opened again: theirs shown" is report 1 'strokes=7 '
+            check "$kind, opened again: ours kept as a file" is strokes 2 'recovered\).rnote 4$'
+            check "$kind, opened again: says so" is error 1 'kept as'
+            continue
+        fi
+        # Cancel the question, cancel the panel, cancel again at close: nothing may get lost.
+        run "open g/a.rnote; draw 3; $ext; click Cancel; save; prompt; click Save a Copy…; sleep 1; close; prompt; click Cancel; report; strokes g/a.rnote; drafts"
+        check "$kind, Save asks again" is prompt 1 'changed by another application'
+        check "$kind, close asks" is prompt 2 'changed by another application'
+        check "$kind, cancelled: ours still there" is report 1 'strokes=4 .*status=conflict'
+        check "$kind, cancelled: theirs untouched" is strokes 1 ' 7$'
+        check "$kind, cancelled: draft kept" is drafts 1 ':4"\]'
+        run "all; strokes g/a.rnote" -mnoteRecover yes
+        check "$kind, after a kill: ours recovered" has '^@ all strokes=4 '
+        check "$kind, after a kill: theirs untouched" is strokes 1 ' 7$'
+    done
+}
+
+# The close button and Save, with the questions they raise.
+test_closing() {
+    two_files
+    if [ "$mode" = mac ]; then
+        run "open g/a.rnote; draw 2; close; windows; strokes g/a.rnote; drafts"
+        check "closing a saved document saves it" is strokes 1 ' 3$'
+        check "and closes it" is windows 1 'documents=0'
+        run "new; draw 1; close; prompt; click Cancel; windows; close; click Delete; windows; drafts"
+        check "closing an untitled document asks" is prompt 1 'Do you want to keep'
+        check "Cancel keeps it open" is windows 1 'documents=1'
+        check "Delete closes it" is windows 2 'documents=0'
+        check "and removes its draft" is drafts 1 '\[\]'
+        run "new; draw 2; close; panel g/n.rnote; click Save…; sleep 2; windows; strokes g/n.rnote; drafts"
+        check "Save… writes the file and closes" is strokes 1 ' 2$'
+        check "with no window left" is windows 1 'documents=0'
+        put "$fixture" g/old.rnote
+        run "open g/old.rnote; draw 1; sleep 1; close; prompt; click Cancel; report; close; click Discard Changes; windows; strokes g/old.rnote; drafts"
+        check "closing an older file asks" is prompt 1 'made with rnote'
+        check "Cancel keeps the stroke" is report 1 'strokes=410 '
+        check "Discard Changes closes" is windows 1 'documents=0'
+        check "leaving the original" is strokes 1 ' 409$'
+        check "and no draft" is drafts 1 '\[\]'
+    else
+        put "$fixture" g/old.rnote
+        run "open g/old.rnote; draw 1; sleep 1; close; strokes g/old.rnote; open g/old.rnote; report; close; open g/old.rnote; report"
+        check "older file: the original stays" is strokes 1 ' 409$'
+        check "older file: strokes back when opened again" is report 1 'strokes=410 '
+        check "and once more" is report 2 'strokes=410 '
+        run "open g/a.rnote; draw 2; close; strokes g/a.rnote; open g/a.rnote; report"
+        check "closing a saved document saves it" is strokes 1 ' 3$'
+    fi
+}
+
+test_drafts() {
+    two_files
+    # Two drafts of one file: recovering keeps both.
+    launch "open g/a.rnote; draw 1; sleep 5; drafts; sleep 100"
+    wait_for '^@ drafts'
+    kill_app
+    launch "open g/a.rnote; draw 3; sleep 5; drafts; sleep 100"
+    wait_for '^@ drafts'
+    kill_app
+    if [ "$mode" = mac ]; then
+        run "all; windows; drafts" -mnoteRecover yes
+        check "two drafts of one file: the first is back" has '^@ all strokes=2 '
+        check "and the second" has '^@ all strokes=4 '
+    else
+        run "report; drafts" -mnoteRecover yes
+        run "drafts" >/dev/null
+        check "two drafts of one file: none lost" has ':2'
+    fi
+    two_files
+    launch "open g/a.rnote; draw 2; sleep 5; drafts; sleep 100"
+    wait_for '^@ drafts'
+    kill_app
+    run "external g/a.rnote g/b.rnote" >/dev/null
+    run "sleep 12; all; strokes g/a.rnote" -mnoteRecover yes
+    check "stale draft: the newer file is not replaced" is strokes 1 ' 7$'
+    [ "$mode" = mac ] && check "and the draft opens beside it" has '^@ all strokes=3 '
+    fresh
+    run "new; draw 4; leave; sleep 1; drafts"
+    check "draft written on resigning active" is drafts 1 ':4"\]'
+    if [ "$mode" = sim ]; then
+        run "clearDrafts; new; draw 3; leave background; sleep 1; drafts"
+        check "draft written on entering the background" is drafts 1 ':3"\]'
+        run "new; name; close; new; name"
+        check "new documents are Untitled, numbered" is name 2 'Untitled [0-9]+$'
+    fi
+}
+
+test_quit() {
+    [ "$mode" = mac ] || return 0
+    two_files
+    launch "open g/a.rnote; draw 200; save; quit"
+    wait_for '^@ ok quit' 90
+    local i
+    for ((i = 0; i < 300; i++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    ! kill -0 "$pid" 2>/dev/null
+    check "quit during a save ends the app" [ $? -eq 0 ]
+    kill_app
+    run "strokes g/a.rnote; all" -mnoteRecover yes
+    check "and nothing drawn is lost" has '(strokes a.rnote 201$|all strokes=201 )'
+}
+
+test_document_commands() {
+    two_files
+    run "open g/a.rnote; draw 1; move g/m.rnote; sleep 2; draw 1; save; sleep 3; strokes g/m.rnote; drafts"
+    check "renamed while dirty: all strokes in the new name" is strokes 1 'm.rnote 3$'
+    check "and no draft left" is drafts 1 '\[\]'
+    [ "$mode" = mac ] || return 0
+    two_files
+    run "open g/a.rnote; draw 1; duplicate; sleep 2; all"
+    check "duplicate has the strokes" [ "$(grep -c '^@ all strokes=2 ' "$out")" -eq 2 ]
+    two_files
+    run "open g/a.rnote; draw 2; revert; sleep 2; report; strokes g/a.rnote; drafts"
+    check "revert goes back to the file" is report 1 'strokes=1 .*dirty=false'
+    check "and leaves no draft" is drafts 1 '\[\]'
+}
+
+# Two document objects on one file, as two iPad windows have.
+test_two_windows() {
+    [ "$mode" = sim ] || return 0
+    two_files
+    run "open g/a.rnote; second open g/a.rnote; second draw 3; second save; sleep 3; report"
+    check "the clean window follows the other" is report 1 'strokes=4 .*dirty=false'
+    two_files
+    run "open g/a.rnote; second open g/a.rnote; draw 1; second draw 3; second save; sleep 3; report; strokes g/a.rnote; second report; drafts"
+    check "the dirty window keeps its strokes" is report 1 'strokes=2 .*status=conflict'
+    check "the file has the other's" is strokes 1 ' 4$'
+    check "and ours are in a draft" is drafts 1 ':2'
+}
+
+# Needs an engine built with MNOTE_TEST_HOOKS=1.
+test_crash() {
+    fresh
+    run "new; saveAs g/p.rnote; draw 3; sleep 5; panic; sleep 3; report; error; draw 1; save; sleep 3; strokes g/p.rnote"
+    check "engine crash: reopened from the draft" is report 1 'strokes=3 .*dirty=true'
+    check "and says so" is error 1 'reopened'
+    check "drawing and saving work after it" is strokes 1 ' 4$'
+}
+
+# A full disk. The sandboxed app cannot reach a disk image, so a copy without the sandbox runs
+# it, with its own home folder.
+test_disk_full() {
+    [ "$mode" = mac ] || return 0
+    local image=$work/full.dmg volume=$work/volume
+    cp -R "$target" "$work/unsandboxed.app"
+    codesign -f -s - "$work/unsandboxed.app" 2>/dev/null
+    hdiutil create -quiet -size 3m -fs HFS+ -volname mnotefull "$image" || return
+    mkdir -p "$volume" "$work/home"
+    hdiutil attach -quiet -nobrowse -mountpoint "$volume" "$image" || return
+    local sandboxed=$target
+    target=$work/unsandboxed.app
+    export CFFIXED_USER_HOME=$work/home
+    run "new; draw 2; saveAs $volume/a.rnote" >/dev/null
+    dd if=/dev/zero of="$volume/filler" bs=1k count=4000 2>/dev/null
+    run "open $volume/a.rnote; draw 3; save; sleep 3; error; strokes $volume/a.rnote; drafts; report"
+    check "disk full: the file keeps its old content" is strokes 1 ' 2$'
+    check "the failure is told" is error 1 'space|full|volume'
+    check "the draft has everything" is drafts 1 ':5"\]'
+    unset CFFIXED_USER_HOME
+    target=$sandboxed
+    hdiutil detach -quiet -force "$volume"
+}
+
 test_tabs() {
     [ "$mode" = mac ] || return 0
     fresh
@@ -227,7 +439,7 @@ test_tabs() {
 }
 
 run "clearDrafts; clearAutosave" >/dev/null
-for t in ${ONLY:-save_reopen defaults recovery older_file errors external tabs kills}; do
+for t in ${ONLY:-save_reopen defaults recovery older_file errors external coordinated closing drafts quit document_commands two_windows crash disk_full tabs kills}; do
     echo "== $t ($mode)"
     "test_$t"
 done

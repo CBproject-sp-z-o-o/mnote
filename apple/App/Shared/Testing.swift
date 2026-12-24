@@ -4,10 +4,16 @@
     import MnoteCore
     import MnoteEngine
     import SwiftUI
+    #if os(iOS)
+        import UIKit
+    #endif
 
     /// What a platform shell lets the scripted gate tests do.
     protocol ScriptHost: AnyObject {
         var currentSession: DocumentSession? { get }
+        var allSessions: [DocumentSession] { get }
+        /// A second document object on the same file, as a second window has one.
+        func scriptSecond(_ args: [String]) async throws -> String?
         func scriptNew() async throws
         func scriptOpen(_ url: URL) async throws
         func scriptSaveAs(_ url: URL) async throws
@@ -50,7 +56,8 @@
         }
 
         static func url(_ path: String) -> URL {
-            URL.temporaryDirectory.appending(path: path)
+            path.hasPrefix("/")
+                ? URL(filePath: path) : URL.temporaryDirectory.appending(path: path)
         }
 
         /// Strokes through the engine's pen input, as the canvas will send them.
@@ -220,8 +227,47 @@
             case "clearDrafts":
                 for draft in DraftStore().all() { DraftStore().remove(draft.id) }
             // Another application writes the file: copy one file over another.
-            // Another application writes the file, without file coordination: copy one over another.
-            case "external": try Data(contentsOf: url(args[1])).write(to: url(args[0]))
+            // external <file> <source> [write|replace|merge]: without the last argument, a plain
+            // write which tells nobody; else through a file coordinator, as other apps do.
+            case "external":
+                let data = try Data(contentsOf: url(args[1]))
+                if args.count > 2 {
+                    try await write(data, coordinatedTo: url(args[0]), args[2])
+                } else {
+                    try data.write(to: url(args[0]))
+                }
+            case "strokes":
+                let file = url(args.joined(separator: " "))
+                let data = try Data(contentsOf: file)
+                log("strokes \(file.lastPathComponent) \(strokeCount(data))")
+            #if os(iOS)
+                // Where this app puts copies, on a simulator only.
+                case "clearDocuments":
+                    let manager = FileManager.default
+                    for file in (try? manager.contentsOfDirectory(
+                        at: URL.documentsDirectory, includingPropertiesForKeys: nil)) ?? []
+                    {
+                        try? manager.removeItem(at: file)
+                    }
+            #endif
+            case "all":
+                for session in host.allSessions { log("all \(await describe(session))") }
+            case "name": log("name \(try session().name)")
+            case "panic": (try session().engine as? EngineDocument)?.debugPanic()
+            case "second":
+                if let line = try await host.scriptSecond(args) { log("second \(line)") }
+            // What the system tells the app when it loses the screen.
+            case "leave":
+                #if os(macOS)
+                    NotificationCenter.default.post(
+                        name: NSApplication.didResignActiveNotification, object: NSApp)
+                #else
+                    let name =
+                        args.first == "background"
+                        ? UIApplication.didEnterBackgroundNotification
+                        : UIApplication.willResignActiveNotification
+                    NotificationCenter.default.post(name: name, object: UIApplication.shared)
+                #endif
             // What becoming the active application does.
             case "activate": host.scriptActivate()
             case "clearAutosave":
@@ -249,6 +295,21 @@
                 }
             default: throw CocoaError(.featureUnsupported)
             }
+        }
+
+        @concurrent nonisolated private static func write(
+            _ data: Data, coordinatedTo url: URL, _ kind: String
+        ) async throws {
+            let options: NSFileCoordinator.WritingOptions =
+                kind == "replace" ? .forReplacing : kind == "merge" ? .forMerging : []
+            var coordination: NSError?
+            var failure: (any Error)?
+            NSFileCoordinator().coordinate(
+                writingItemAt: url, options: options, error: &coordination
+            ) { url in
+                do { try data.write(to: url, options: .atomic) } catch { failure = error }
+            }
+            if let error = coordination ?? failure { throw error }
         }
     }
 

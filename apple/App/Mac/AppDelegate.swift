@@ -61,7 +61,12 @@
 
         func applicationDidResignActive(_ notification: Notification) {
             for document in documents {
-                Task { await document.session?.writeDraft() }
+                // Strokes still in the engine's queue count too.
+                Task {
+                    do { try await document.session?.keepForQuit() } catch {
+                        document.session?.errorMessage = error.localizedDescription
+                    }
+                }
             }
         }
 

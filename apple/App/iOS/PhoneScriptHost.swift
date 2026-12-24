@@ -4,12 +4,37 @@
 
     final class PhoneScriptHost: ScriptHost {
         private unowned let controller: DocumentViewController
+        private var second: MnoteUIDocument?
 
         init(controller: DocumentViewController) {
             self.controller = controller
         }
 
         var currentSession: DocumentSession? { controller.mnoteDocument?.session }
+        var allSessions: [DocumentSession] {
+            [currentSession, second?.session].compactMap { $0 }
+        }
+
+        // second open <path> | draw <n> | save | report
+        func scriptSecond(_ args: [String]) async throws -> String? {
+            if args.first == "open" {
+                let document = MnoteUIDocument(fileURL: Testing.url(args[1]))
+                guard await document.open() else { throw CocoaError(.fileReadCorruptFile) }
+                try document.makeSession()
+                second = document
+                return nil
+            }
+            guard let second, let session = second.session else {
+                throw CocoaError(.featureUnsupported)
+            }
+            switch args.first {
+            case "draw": Testing.drawStrokes(Int(args[1]) ?? 1, in: session)
+            case "save": _ = await second.save(to: second.fileURL, for: .forOverwriting)
+            case "report": return await Testing.describe(session)
+            default: throw CocoaError(.featureUnsupported)
+            }
+            return nil
+        }
 
         private func need() throws -> MnoteUIDocument {
             guard let document = controller.mnoteDocument else {

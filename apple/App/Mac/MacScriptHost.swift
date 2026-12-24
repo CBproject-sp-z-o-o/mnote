@@ -11,6 +11,13 @@
         }
 
         var currentSession: DocumentSession? { current?.session }
+        var allSessions: [DocumentSession] {
+            NSDocumentController.shared.documents.compactMap { ($0 as? MnoteDocument)?.session }
+        }
+        // AppKit gives one document per file.
+        func scriptSecond(_ args: [String]) async throws -> String? {
+            throw CocoaError(.featureUnsupported)
+        }
 
         private func need() throws -> MnoteDocument {
             guard let current else { throw CocoaError(.featureUnsupported) }
