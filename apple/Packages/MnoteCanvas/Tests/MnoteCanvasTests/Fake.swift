@@ -18,6 +18,8 @@ nonisolated final class FakeSource: CanvasSource, Sendable {
         var acceptance: [Int] = []
         var sequence: UInt64 = 0
         var frame: FakeFrame?
+        /// How long after its own time each sample arrived.
+        var lags: [Double] = []
     }
     let state = Mutex(State())
 
@@ -25,6 +27,7 @@ nonisolated final class FakeSource: CanvasSource, Sendable {
         state.withLock { s in
             let n = s.acceptance.isEmpty ? samples.count : min(s.acceptance.removeFirst(), samples.count)
             s.samples += samples.prefix(n)
+            s.lags += samples.prefix(n).map { CanvasClock.now() - $0.time_s }
             if n > 0 { s.sequence += 1 }
             return (n, s.sequence)
         }
