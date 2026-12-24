@@ -16,6 +16,10 @@ pub(super) struct KeyTree {
     /// The bounds of each key as they are in the tree. Finding an object in the tree
     /// by its key alone would visit every node.
     bounds: SecondaryMap<StrokeKey, Aabb>,
+    /// Keys whose strokes were moved without updating the tree, because doing that on every move
+    /// of a large selection takes longer than a frame. Their entries are outdated. Maps to the
+    /// movement since the entry was made, which gives approximate bounds.
+    floating: SecondaryMap<StrokeKey, kurbo::Affine>,
 }
 
 impl KeyTree {
@@ -26,6 +30,7 @@ impl KeyTree {
 
     /// Removes the [KeyTreeObject] for the given key.
     pub(crate) fn remove_with_key(&mut self, key: StrokeKey) -> Option<KeyTreeObject> {
+        self.floating.remove(key);
         let bounds = self.bounds.remove(key)?;
         self.tree.remove(&new_keytree_object(key, bounds))
     }
@@ -48,6 +53,7 @@ impl KeyTree {
             }
         } else {
             for (key, bounds) in new_bounds {
+                self.floating.remove(key);
                 self.bounds.insert(key, bounds);
             }
             self.bulk_load();
@@ -59,9 +65,48 @@ impl KeyTree {
         self.bounds.get(key).copied()
     }
 
+    /// The strokes of the keys were moved by `movement`, the tree is left as it is until
+    /// [Self::update_with_keys].
+    pub(crate) fn float(&mut self, keys: &[StrokeKey], movement: kurbo::Affine) {
+        for &key in keys {
+            if let Some(total) = self.floating.get_mut(key) {
+                *total = movement * *total;
+            } else if self.bounds.contains_key(key) {
+                self.floating.insert(key, movement);
+            }
+        }
+    }
+
+    pub(crate) fn is_floating(&self, key: StrokeKey) -> bool {
+        self.floating.contains_key(key)
+    }
+
+    pub(crate) fn floating_keys(&self) -> impl Iterator<Item = StrokeKey> {
+        self.floating.keys()
+    }
+
+    /// [Self::bounds_of], for floating keys enclosing where the stroke is now, possibly larger
+    /// than it after rotations.
+    pub(crate) fn approx_bounds_of(&self, key: StrokeKey) -> Option<Aabb> {
+        let bounds = self.bounds_of(key)?;
+        let Some(movement) = self.floating.get(key) else {
+            return Some(bounds);
+        };
+        let rect = movement.transform_rect_bbox(kurbo::Rect::new(
+            bounds.mins[0],
+            bounds.mins[1],
+            bounds.maxs[0],
+            bounds.maxs[1],
+        ));
+        Some(Aabb::new(
+            p2d::math::Vector2::new(rect.x0, rect.y0),
+            p2d::math::Vector2::new(rect.x1, rect.y1),
+        ))
+    }
+
     /// Grow the bounds of the given key to also contain `bounds`.
     pub(crate) fn extend_with_key(&mut self, key: StrokeKey, bounds: Aabb) {
-        let Some(old) = self.bounds_of(key) else {
+        let Some(old) = self.bounds_of(key).filter(|_| !self.is_floating(key)) else {
             return;
         };
         let merged = old.merged(&bounds);
@@ -100,6 +145,7 @@ impl KeyTree {
     /// Rebuild the entire rtree from the given Vec of (key, bounds).
     pub(crate) fn rebuild_from_vec(&mut self, strokes: Vec<(StrokeKey, Aabb)>) {
         self.bounds.clear();
+        self.floating.clear();
         for (key, bounds) in strokes {
             self.bounds.insert(key, bounds);
         }

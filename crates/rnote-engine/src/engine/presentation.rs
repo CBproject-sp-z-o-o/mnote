@@ -134,10 +134,7 @@ impl Engine {
         out.placeholders.clear();
 
         // Sorted by layer, then chronologically. The highlighter layer is last.
-        for key in self
-            .store
-            .stroke_keys_as_rendered_intersecting_bounds(viewport)
-        {
+        for key in self.store.stroke_keys_as_rendered_approx(viewport) {
             let Some((images, state)) = self.store.rendering(key) else {
                 continue;
             };

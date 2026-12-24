@@ -9,7 +9,8 @@ use super::pensconfig::selectorconfig::SelectorStyle;
 use crate::Svg;
 use crate::engine::{EngineView, EngineViewMut, StrokeContent};
 use crate::snap::SnapCorner;
-use crate::store::StrokeKey;
+use crate::store::{StrokeKey, StrokeStore};
+use crate::strokes::Stroke;
 use crate::{Camera, DrawableOnDoc, Engine, WidgetFlags};
 use futures::channel::oneshot;
 use kurbo::Shape;
@@ -18,11 +19,13 @@ use p2d::math::Vector2;
 use p2d::query::PointQuery;
 use piet::RenderContext;
 use rnote_compose::EventResult;
+use rnote_compose::Transformable;
 use rnote_compose::ext::{AabbExt, Vector2Ext};
 use rnote_compose::penevent::{PenEvent, PenProgress, PenState};
 use rnote_compose::penpath::Element;
 use rnote_compose::style::indicators;
 use rnote_compose::{Color, color};
+use std::sync::Arc;
 use std::time::Instant;
 use tracing::error;
 
@@ -51,7 +54,6 @@ pub(super) enum ModifyState {
         from_corner: ResizeCorner,
         start_bounds: Aabb,
         start_pos: Vector2,
-        last_rendered_bounds: Aabb,
     },
 }
 
@@ -80,11 +82,95 @@ impl Default for SelectorState {
     }
 }
 
+/// How the selection moves.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Movement {
+    Translate(Vector2),
+    /// Angle and center.
+    Rotate(f64, Vector2),
+    /// Factors and pivot.
+    Scale(Vector2, Vector2),
+}
+
+impl Movement {
+    fn apply(self, stroke: &mut Stroke) {
+        match self {
+            Self::Translate(offset) => stroke.translate(offset),
+            Self::Rotate(angle, center) => stroke.rotate(angle, center),
+            Self::Scale(scale, pivot) => {
+                stroke.translate(-pivot);
+                stroke.scale(scale);
+                stroke.translate(pivot);
+            }
+        }
+    }
+
+    pub(super) fn affine(self) -> kurbo::Affine {
+        match self {
+            Self::Translate(offset) => kurbo::Affine::translate(offset.to_kurbo_vec()),
+            Self::Rotate(angle, center) => {
+                kurbo::Affine::rotate_about(angle, center.to_kurbo_point())
+            }
+            Self::Scale(scale, pivot) => {
+                kurbo::Affine::translate(pivot.to_kurbo_vec())
+                    * kurbo::Affine::scale_non_uniform(scale[0], scale[1])
+                    * kurbo::Affine::translate(-pivot.to_kurbo_vec())
+            }
+        }
+    }
+
+    /// One step of a drag, without the work that can wait for its end.
+    pub(super) fn drag(self, store: &mut StrokeStore, keys: &[StrokeKey]) {
+        store.drag_strokes(keys, self.affine(), |stroke| self.apply(stroke));
+    }
+
+    pub(super) fn drag_images(self, store: &mut StrokeStore, keys: &[StrokeKey]) {
+        match self {
+            Self::Translate(offset) => store.translate_strokes_images(keys, offset),
+            Self::Rotate(angle, center) => store.rotate_strokes_images(keys, angle, center),
+            Self::Scale(scale, pivot) => store.scale_strokes_images_with_pivot(keys, scale, pivot),
+        }
+    }
+}
+
+/// A drag of the selection which is going on.
+#[derive(Clone, Debug)]
+pub(super) struct Drag {
+    /// The strokes as they were before.
+    originals: Vec<(StrokeKey, Arc<Stroke>)>,
+    /// The geometry revision of the store if only the drag changed it.
+    revision: u64,
+    moved: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Selector {
     pub(super) state: SelectorState,
     pos: Option<Vector2>,
     highlight: highlight::HighlightCache,
+    pub(super) drag: Option<Drag>,
+}
+
+/// The selector without its caches, to discard pen input.
+pub(crate) struct SelectorCheckpoint {
+    state: SelectorState,
+    pos: Option<Vector2>,
+}
+
+impl Selector {
+    pub(crate) fn checkpoint(&self) -> SelectorCheckpoint {
+        SelectorCheckpoint {
+            state: self.state.clone(),
+            pos: self.pos,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, checkpoint: SelectorCheckpoint) {
+        self.state = checkpoint.state;
+        self.pos = checkpoint.pos;
+        self.drag = None;
+        self.highlight = Default::default();
+    }
 }
 
 impl Default for Selector {
@@ -93,6 +179,7 @@ impl Default for Selector {
             state: Default::default(),
             pos: None,
             highlight: Default::default(),
+            drag: None,
         }
     }
 }
@@ -112,6 +199,9 @@ impl PenBehaviour for Selector {
 
     fn update_state(&mut self, engine_view: &mut EngineViewMut) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
+
+        // A drag which ends this way, not with the pen being lifted.
+        self.end_drag(engine_view.store);
 
         let selection = engine_view.store.selection_keys_as_rendered();
 
@@ -815,6 +905,122 @@ impl Selector {
         }
 
         *widget_flags |= self.update_state(engine_view);
+    }
+}
+
+impl Selector {
+    /// Call after the selection starts being moved, resized or rotated.
+    pub(super) fn start_drag(&mut self, store: &mut StrokeStore) {
+        let SelectorState::ModifySelection {
+            modify_state,
+            selection,
+            ..
+        } = &self.state
+        else {
+            return;
+        };
+        if matches!(modify_state, ModifyState::Idle) {
+            return;
+        }
+        let before = store.geometry_revision();
+        let originals = store.begin_drag(selection);
+        self.highlight
+            .transformed(store, before, kurbo::Affine::IDENTITY);
+        self.drag = Some(Drag {
+            originals,
+            revision: store.geometry_revision(),
+            moved: false,
+        });
+    }
+
+    /// Call after each [Movement::drag], with the revision from before it.
+    pub(super) fn dragged(drag: &mut Option<Drag>, store: &StrokeStore, before: u64) {
+        if let Some(drag) = drag {
+            drag.moved = true;
+            if drag.revision == before {
+                drag.revision = store.geometry_revision();
+            }
+        }
+    }
+
+    /// End a drag, if there is one: apply the whole movement to the strokes as they were, so that
+    /// the rounding errors of its steps do not remain, and update the geometry. Returns whether
+    /// there was a drag.
+    pub(super) fn end_drag(&mut self, store: &mut StrokeStore) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        let keys: Vec<StrokeKey> = drag.originals.iter().map(|(key, _)| *key).collect();
+
+        // Not if something else changed the strokes meanwhile, that would be lost.
+        if drag.moved
+            && drag.revision == store.geometry_revision()
+            && let SelectorState::ModifySelection {
+                modify_state,
+                selection_bounds,
+                ..
+            } = &self.state
+        {
+            let total = match *modify_state {
+                ModifyState::Idle => None,
+                ModifyState::Translate {
+                    start_pos,
+                    current_pos,
+                    ..
+                } => Some(Movement::Translate(current_pos - start_pos)),
+                ModifyState::Rotate {
+                    rotation_center,
+                    start_rotation_angle,
+                    current_rotation_angle,
+                } => Some(Movement::Rotate(
+                    current_rotation_angle - start_rotation_angle,
+                    rotation_center,
+                )),
+                ModifyState::Resize {
+                    from_corner,
+                    start_bounds,
+                    ..
+                } => Some(Movement::Scale(
+                    selection_bounds.extents() / start_bounds.extents(),
+                    from_corner.pivot(start_bounds),
+                )),
+            };
+            if let Some(total) = total {
+                let before = store.geometry_revision();
+                store.replace_with_moved(&drag.originals, |stroke| total.apply(stroke));
+                // Resizing changes the widths of the outlines, which have to be recorded anew.
+                if !matches!(total, Movement::Scale(..)) {
+                    self.highlight
+                        .transformed(store, before, kurbo::Affine::IDENTITY);
+                }
+            }
+        }
+
+        let before = store.geometry_revision();
+        store.update_geometry_for_strokes(&keys);
+        if !matches!(
+            self.state,
+            SelectorState::ModifySelection {
+                modify_state: ModifyState::Resize { .. },
+                ..
+            }
+        ) {
+            self.highlight
+                .transformed(store, before, kurbo::Affine::IDENTITY);
+        }
+        true
+    }
+}
+
+impl ResizeCorner {
+    /// The corner that stays in place.
+    pub(super) fn pivot(self, bounds: Aabb) -> Vector2 {
+        match self {
+            Self::TopLeft => bounds.maxs,
+            Self::TopRight => Vector2::new(bounds.mins[0], bounds.maxs[1]),
+            Self::BottomLeft => Vector2::new(bounds.maxs[0], bounds.mins[1]),
+            Self::BottomRight => bounds.mins,
+        }
     }
 }
 

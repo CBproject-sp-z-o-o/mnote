@@ -527,6 +527,16 @@ impl Engine {
             .handle_pen_event(event, pen_mode, now, &mut engine_view_mut!(self))
     }
 
+    /// Throw away the pen input since the last pen down that was never meant as ink, like a palm
+    /// touching the screen: the stroke being drawn is removed, what was erased or moved comes back.
+    ///
+    /// Unlike [PenEvent::Cancel], this adds no undo step and leaves the document as it was before
+    /// pen down. It does nothing when no pen input is in progress.
+    pub fn discard_current_input(&mut self) -> WidgetFlags {
+        self.penholder
+            .discard_current_input(&mut engine_view_mut!(self))
+    }
+
     /// Handle a pressed shortcut key.
     pub fn handle_pressed_shortcut_key(
         &mut self,
