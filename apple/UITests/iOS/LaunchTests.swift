@@ -109,7 +109,7 @@ final class LaunchTests: XCTestCase {
         sleep(2)
         attach(app, "kept open")
         // Still on screen, not behind the launch view.
-        XCTAssertTrue(app.buttons["Test Stroke"].isHittable)
+        XCTAssertTrue(app.buttons["Resolve…"].isHittable)
         XCTAssertFalse(app.buttons["Create Document"].isHittable)
         expect(status, contains: "strokes=5 ")
     }
