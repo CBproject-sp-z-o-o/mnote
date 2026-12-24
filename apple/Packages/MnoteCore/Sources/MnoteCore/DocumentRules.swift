@@ -20,6 +20,8 @@ public enum DocumentStatus: Equatable, Sendable {
     case dirty
     /// The file was written by someone else while we had ink of our own.
     case conflict
+    /// The file was deleted: what is in memory may be the only copy.
+    case deleted
     /// An older file: not written before the user chose how.
     case olderLocked(dirty: Bool)
     /// Being loaded, or reopened after an engine crash.
@@ -27,10 +29,12 @@ public enum DocumentStatus: Equatable, Sendable {
 }
 
 /// What "Save" means.
-public enum SaveStep: Equatable, Sendable { case nothing, write, askOlderFile, askConflict, askWhere }
+public enum SaveStep: Equatable, Sendable {
+    case nothing, write, askOlderFile, askConflict, askWhere, askDeleted
+}
 /// What closing needs first.
 public enum CloseStep: Equatable, Sendable {
-    case close, writeThenClose, askOlderFile, askConflict, askUntitled
+    case close, writeThenClose, askOlderFile, askConflict, askUntitled, askDeleted
 }
 /// What to do about content on disk.
 public enum ChangeStep: Equatable, Sendable { case ignore, reload, conflict }
@@ -39,6 +43,7 @@ extension DocumentStatus {
     public func saveStep(hasFile: Bool) -> SaveStep {
         switch self {
         case .conflict: .askConflict
+        case .deleted: .askDeleted
         case .olderLocked(let dirty): dirty ? .askOlderFile : .nothing
         case .recovering: .nothing
         case .clean: hasFile ? .nothing : .askWhere
@@ -49,6 +54,7 @@ extension DocumentStatus {
     public func closeStep(hasFile: Bool) -> CloseStep {
         switch self {
         case .conflict: .askConflict
+        case .deleted: .askDeleted
         case .olderLocked(let dirty): dirty ? .askOlderFile : .close
         // The draft stays: nothing is lost by closing now.
         case .recovering, .clean: .close
@@ -67,7 +73,8 @@ extension DocumentStatus {
         guard let base, disk != base else { return .ignore }
         return switch self {
         case .clean, .olderLocked(dirty: false): kept ? .conflict : .reload
-        case .dirty, .olderLocked(dirty: true), .conflict: .conflict
+        // A file back in the place of a deleted one is someone else's.
+        case .dirty, .olderLocked(dirty: true), .conflict, .deleted: .conflict
         case .recovering: .ignore
         }
     }

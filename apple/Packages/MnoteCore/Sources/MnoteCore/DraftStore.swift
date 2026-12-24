@@ -88,8 +88,12 @@ public struct DraftStore: Sendable {
             if let id, claim(id) == nil { continue }
             try? FileManager.default.createDirectory(
                 at: unreadable, withIntermediateDirectories: true)
-            try? FileManager.default.moveItem(
-                at: file, to: unreadable.appending(path: "\(UUID().uuidString).draft"))
+            var moved = unreadable.appending(path: "\(UUID().uuidString).draft")
+            guard (try? FileManager.default.moveItem(at: file, to: moved)) != nil else { continue }
+            // The 30 days count from now, not from when the file was written.
+            var values = URLResourceValues()
+            values.contentModificationDate = now
+            try? moved.setResourceValues(values)
         }
         for file in files(in: directory) where file.pathExtension == "lock" {
             let draft = file.deletingPathExtension().appendingPathExtension("draft")

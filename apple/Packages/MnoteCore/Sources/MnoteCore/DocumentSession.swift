@@ -25,19 +25,21 @@ public final class DocumentSession {
     /// Ink was set aside because someone asked to write the file; the draft must stay.
     @ObservationIgnored private var keptRevision: UInt64?
     public private(set) var isRecovering = false
+    public private(set) var isDeleted = false { didSet { updateGuard() } }
     /// Consulted by the writing threads.
     @ObservationIgnored public let writeGuard = WriteGuard()
     @ObservationIgnored private var claim: DraftClaim?
 
     public var status: DocumentStatus {
         if isRecovering { return .recovering }
+        if isDeleted { return .deleted }
         if conflict { return .conflict }
         if gate.isLocked { return .olderLocked(dirty: isDirty) }
         return isDirty ? .dirty : .clean
     }
 
     private func updateGuard() {
-        writeGuard.blocked = gate.isLocked || conflict
+        writeGuard.blocked = gate.isLocked || conflict || isDeleted
     }
 
     /// Whether there is content which the file does not have.
@@ -99,6 +101,8 @@ public final class DocumentSession {
         contentRevision = base
         savedRevision = base
         draftRevision = base
+        drafted = false
+        firstDue = nil
         pendingPenStyle = nil
         events?.cancel()
         events = Task { [weak self, events = engine.events] in
@@ -115,6 +119,7 @@ public final class DocumentSession {
         self.gate = gate
         isRecovered = false
         conflict = false
+        isDeleted = false
         keptRevision = nil
         writeGuard.base = fileURL == nil ? nil : savedData.map(contentHash)
         schedule.written()
@@ -169,12 +174,13 @@ public final class DocumentSession {
         guard revision >= savedRevision else { return }
         savedData = data
         isRecovered = false
-        conflict = false
+        isDeleted = false
         writeGuard.base = hash ?? contentHash(data)
         savedRevision = max(savedRevision, revision)
         if let kept = keptRevision, revision > kept { keptRevision = nil }
         // The save asked for by another writer: what it writes next may replace ours.
-        guard keptRevision == nil else { return }
+        // A conflict found while the save ran stays, and so does its draft.
+        guard keptRevision == nil, !conflict else { return }
         if revision >= contentRevision {
             drafts.remove(draftID)
             draftRevision = revision
@@ -204,9 +210,15 @@ public final class DocumentSession {
         await settle()
         // A large file takes longer to hash than the pen can wait.
         let hash = await Task.detached { contentHash(disk) }.value
+        // Back again, unchanged.
+        if isDeleted, hash == writeGuard.base {
+            isDeleted = false
+            return .ignore
+        }
         let step = status.changeStep(
             disk: hash, base: base ?? writeGuard.base, kept: keptRevision != nil)
         if step == .conflict {
+            isDeleted = false
             conflict = true
             await writeDraft(force: true)
         }
@@ -220,8 +232,53 @@ public final class DocumentSession {
         await writeDraft(force: true)
     }
 
+    /// Someone who asked to read the file is done with it. Unlike a writer it replaces nothing, so
+    /// what was set aside for it is not needed once the file has it.
+    public func readerFinished(disk: Data?) async {
+        await settle()
+        guard keptRevision != nil, !conflict,
+            isDirty || disk.map(contentHash) == writeGuard.base
+        else { return }
+        keptRevision = nil
+        if !isDirty { drafts.remove(draftID) }
+    }
+
+    /// The file is gone. Nothing writes it again before the user says so.
+    public func fileDeleted() async {
+        guard !isDeleted else { return }
+        isDeleted = true
+        await settle()
+        // The content in memory may be the only copy, saved or not.
+        markRecovered()
+        await writeDraft(force: true)
+    }
+
+    /// Before the engine's content is replaced on the user's word: what was drawn after they gave
+    /// it goes into a draft of its own, which is offered as an untitled copy.
+    public func keepAside(since revision: UInt64) async throws -> Bool {
+        await settle()
+        guard contentRevision > revision else { return false }
+        let result = try await engine.saveBytes(fileName: name)
+        var info = draftInfo
+        info.id = UUID()
+        info.name = "\(name) (late strokes)"
+        // Matches no file, so it never goes into one.
+        info.baseHash = ""
+        try drafts.write(Draft(info: info, data: result.data))
+        return true
+    }
+
+    /// `discard`, unless something was drawn after `revision`.
+    public func discard(upTo revision: UInt64) async -> Bool {
+        await settle()
+        guard contentRevision <= revision else { return false }
+        discard()
+        return true
+    }
+
     /// Keep Mine: the next save may replace `disk`.
     public func keepMine(over disk: Data?) {
+        isDeleted = false
         conflict = false
         keptRevision = nil
         writeGuard.base = disk.map(contentHash)
@@ -230,6 +287,7 @@ public final class DocumentSession {
 
     /// The file and our content agree, or the content lives elsewhere now.
     public func release() {
+        isDeleted = false
         keptRevision = nil
         conflict = false
         if !isDirty { drafts.remove(draftID) }
@@ -237,6 +295,7 @@ public final class DocumentSession {
 
     /// The user chose to have none of the unsaved content.
     public func discard() {
+        isDeleted = false
         isRecovered = false
         conflict = false
         keptRevision = nil
@@ -261,9 +320,17 @@ public final class DocumentSession {
 
     // MARK: Drafts
 
+    /// The first draft comes at once: until then a crash of the engine loses everything.
+    @ObservationIgnored private var drafted = false
+    @ObservationIgnored private var firstDue: ContinuousClock.Instant?
+
     private func armDraftTimer() {
         draftTimer?.cancel()
-        guard let due = schedule.due else { return }
+        guard var due = schedule.due else { return }
+        if !drafted {
+            firstDue = firstDue ?? .now + .milliseconds(300)
+            due = min(due, firstDue!)
+        }
         draftTimer = Task { [weak self] in
             try? await Task.sleep(until: due, clock: .continuous)
             guard !Task.isCancelled else { return }
@@ -307,6 +374,7 @@ public final class DocumentSession {
                     drafts.remove(info.id)
                 } else {
                     self.draftRevision = revision
+                    self.drafted = true
                 }
             } catch {
                 self.errorMessage = "The draft could not be written: \(error.localizedDescription)"

@@ -4,13 +4,13 @@ import Testing
 
 @testable import MnoteCore
 
-private func temporaryDirectory() -> URL {
+func safetyDirectory() -> URL {
     let url = URL.temporaryDirectory.appending(path: "mnote-safety-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
 }
 
-private final class Fake: DocumentEngine {
+final class Fake: DocumentEngine {
     let events: AsyncStream<EngineEvent>
     let sourceFormatVersion: String? = nil
     let content = Box<UInt64>(0)
@@ -33,7 +33,7 @@ private final class Fake: DocumentEngine {
     func setPenStyle(_ style: PenStyle) -> UInt64 { 1 }
 }
 
-@MainActor private func open(_ drafts: DraftStore, file: Data) -> (DocumentSession, Fake) {
+@MainActor func open(_ drafts: DraftStore, file: Data) -> (DocumentSession, Fake) {
     let engine = Fake()
     let session = DocumentSession(
         engine: engine, name: "t", fileURL: URL(filePath: "/x/t.rnote"), drafts: drafts,
@@ -41,12 +41,12 @@ private final class Fake: DocumentEngine {
     return (session, engine)
 }
 
-@MainActor private func draw(_ session: DocumentSession, _ engine: Fake, to revision: UInt64) {
+@MainActor func draw(_ session: DocumentSession, _ engine: Fake, to revision: UInt64) {
     engine.content.value = revision
     session.refresh()
 }
 
-private let theirs = Data([200])
+let theirs = Data([200])
 
 @Suite struct RuleTests {
     let all: [DocumentStatus] = [
@@ -87,7 +87,7 @@ private let theirs = Data([200])
 }
 
 @Suite @MainActor struct ConflictTests {
-    private func drafts() -> DraftStore { DraftStore(directory: temporaryDirectory()) }
+    private func drafts() -> DraftStore { DraftStore(directory: safetyDirectory()) }
 
     /// Review items 1 and 3.
     @Test func conflictKeepsOursUntilTheUserChooses() async {
@@ -179,7 +179,7 @@ private let theirs = Data([200])
     private let builtIn = #"{"background":{"color":1,"pattern":"dots"},"layout":"infinite"}"#
 
     @Test func missingKeyKeepsTheOthers() throws {
-        let url = temporaryDirectory().appending(path: "d.json")
+        let url = safetyDirectory().appending(path: "d.json")
         try Data(#"{"background":{"pattern":"grid"}}"#.utf8).write(to: url)
         let store = DefaultsStore(url: url, builtIn: builtIn)
         #expect(store.document.object("background")?[string: "pattern"] == "grid")
@@ -187,7 +187,7 @@ private let theirs = Data([200])
     }
 
     @Test func twoInstancesDoNotOverwriteEachOther() {
-        let url = temporaryDirectory().appending(path: "d.json")
+        let url = safetyDirectory().appending(path: "d.json")
         let first = DefaultsStore(url: url, builtIn: builtIn)
         let second = DefaultsStore(url: url, builtIn: builtIn)
         first.update { $0[string: "layout"] = "fixed_size" }
