@@ -21,6 +21,13 @@ use std::sync::Arc;
 const PARALLEL_MIN_STROKES: usize = 64;
 
 /// Systems that are related to the stroke components.
+/// Undo a change which moved or grew a stroke so far that it would no longer be shown.
+fn keep_drawable(stroke: &mut Stroke, before: &Stroke) {
+    if !stroke.is_drawable() && before.is_drawable() {
+        *stroke = before.clone();
+    }
+}
+
 impl StrokeStore {
     /// Gets a immutable reference to a stroke.
     pub(crate) fn get_stroke_ref(&self, key: StrokeKey) -> Option<&Stroke> {
@@ -107,15 +114,20 @@ impl StrokeStore {
     pub(crate) fn stroke_keys_as_rendered_approx(&self, bounds: Aabb) -> Vec<StrokeKey> {
         let mut keys = self.keys_approx_intersecting_bounds(bounds);
         self.sort_keys_chrono(&mut keys);
-        keys.retain(|&key| !(self.trashed(key).unwrap_or(false)));
+        keys.retain(|&key| self.editable(key));
         keys
+    }
+
+    /// Neither trashed nor undrawable.
+    fn editable(&self, key: StrokeKey) -> bool {
+        !self.trashed(key).unwrap_or(false) && !self.undrawable.contains(&key)
     }
 
     /// All stroke keys that are not trashed, unordered.
     pub(crate) fn stroke_keys_unordered(&self) -> Vec<StrokeKey> {
         self.stroke_components
             .keys()
-            .filter(|&key| !(self.trashed(key).unwrap_or(false)))
+            .filter(|&key| self.editable(key))
             .collect()
     }
 
@@ -123,7 +135,7 @@ impl StrokeStore {
     pub(crate) fn stroke_keys_as_rendered(&self) -> Vec<StrokeKey> {
         self.keys_sorted_chrono()
             .into_iter()
-            .filter(|&key| !(self.trashed(key).unwrap_or(false)))
+            .filter(|&key| self.editable(key))
             .collect::<Vec<StrokeKey>>()
     }
 
@@ -134,7 +146,7 @@ impl StrokeStore {
     ) -> Vec<StrokeKey> {
         self.keys_sorted_chrono_intersecting_bounds(bounds)
             .into_iter()
-            .filter(|&key| !(self.trashed(key).unwrap_or(false)))
+            .filter(|&key| self.editable(key))
             .collect::<Vec<StrokeKey>>()
     }
 
@@ -142,7 +154,7 @@ impl StrokeStore {
     pub(crate) fn stroke_keys_as_rendered_in_bounds(&self, bounds: Aabb) -> Vec<StrokeKey> {
         self.keys_sorted_chrono_in_bounds(bounds)
             .into_iter()
-            .filter(|&key| !(self.trashed(key).unwrap_or(false)))
+            .filter(|&key| self.editable(key))
             .collect::<Vec<StrokeKey>>()
     }
 
@@ -216,7 +228,9 @@ impl StrokeStore {
     /// Changes the geometry of the strokes and keeps the R-tree up to date.
     fn transform_strokes(&mut self, keys: &[StrokeKey], f: impl Fn(&mut Stroke) + Sync) {
         let bounds = self.edit_strokes(keys, |stroke| {
+            let before = stroke.clone();
             f(stroke);
+            keep_drawable(stroke, &before);
             stroke.bounds()
         });
         self.key_tree.update_with_keys(bounds);
@@ -266,6 +280,7 @@ impl StrokeStore {
             if let Some(original) = originals.get(key) {
                 *stroke = (***original).clone();
                 f(stroke);
+                keep_drawable(stroke, original);
             }
         });
     }
@@ -292,7 +307,7 @@ impl StrokeStore {
     pub(crate) fn content_bounds(&self) -> Option<Aabb> {
         self.key_tree
             .iter()
-            .filter(|&(key, _)| !self.trashed(key).unwrap_or(false))
+            .filter(|&(key, _)| self.editable(key))
             .filter_map(|(key, bounds)| {
                 if self.key_tree.is_floating(key) {
                     self.stroke_bounds(key)
@@ -699,6 +714,7 @@ impl StrokeStore {
     pub(crate) fn keys_below_y(&self, y: f64) -> Vec<StrokeKey> {
         self.stroke_components
             .keys()
+            .filter(|&key| !self.undrawable.contains(&key))
             .filter(|&key| self.stroke_bounds(key).is_some_and(|b| b.mins[1] > y))
             .collect::<Vec<StrokeKey>>()
     }
@@ -711,7 +727,7 @@ impl StrokeStore {
         limit_movement_vertical_border: bool,
         limit_movement_horizontal_border: bool,
     ) -> Vec<StrokeKey> {
-        self.keys_unordered_intersecting_bounds(Aabb::new(
+        let mut keys = self.keys_unordered_intersecting_bounds(Aabb::new(
             Vector2::new(
                 if limit_movement_vertical_border {
                     x_lims.0
@@ -732,7 +748,9 @@ impl StrokeStore {
                     f64::INFINITY
                 },
             ),
-        ))
+        ));
+        keys.retain(|key| !self.undrawable.contains(key));
+        keys
     }
 
     pub(crate) fn fetch_stroke_content(&self, keys: &[StrokeKey]) -> StrokeContent {
