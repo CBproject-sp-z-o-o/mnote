@@ -94,6 +94,20 @@ struct DocumentPrompt {
             message: reason + " They are only in memory until you save them.", buttons: buttons)
     }
 
+    /// The file does not take the content: a read-only file or folder, a full disk.
+    static func unwritable(
+        _ name: String, reason: String, saveCopy: @escaping () -> Void,
+        cancel: @escaping () -> Void
+    ) -> DocumentPrompt {
+        DocumentPrompt(
+            title: "“\(name)” could not be saved",
+            message: reason + " Save a copy somewhere else to have your changes in a file.",
+            buttons: [
+                Button(title: "Save a Copy…", action: saveCopy),
+                Button(title: "Cancel", role: .cancel, action: cancel),
+            ])
+    }
+
     static func revert(_ name: String, revert: @escaping () -> Void) -> DocumentPrompt {
         DocumentPrompt(
             title: "Revert “\(name)” to how it was when opened?",

@@ -128,7 +128,11 @@
             let engine = pending.engine
             let name = pending.name
             let result = try blocking { try await engine.saveBytes(fileName: name) }
-            switch try replaceDocument(at: url, with: result.data, guardedBy: writeGuard) {
+            nonisolated(unsafe) let document = self
+            switch try replaceDocument(
+                at: url, with: result.data, guardedBy: writeGuard,
+                kept: { copy in Task { @MainActor in document.session?.noteKeptCopy(copy) } })
+            {
             case .replaced: break
             case .deleted:
                 vanished.value = true
@@ -138,9 +142,9 @@
                 refused.value = true
                 throw CocoaError(.userCancelled)
             }
-            nonisolated(unsafe) let document = self
             Task { @MainActor in
-                document.session?.saved(result.data, revision: result.contentRevision)
+                document.session?.saved(
+                    result.data, revision: result.contentRevision, from: engine)
             }
         }
 
@@ -401,6 +405,11 @@
             guard case .data(let disk) = await coordinatedRead(fileURL, presenter: Presenter(value: self)) else {
                 throw CocoaError(.fileReadUnknown)
             }
+            // Written by someone else and not noticed yet: asked about, not taken over.
+            guard await session.mayRevert(disk: disk) else {
+                onConflict?()
+                return
+            }
             try await keepLateStrokes(since: chosen)
             session.discard()
             session.replace(engine: content.engine, savedData: disk, gate: session.gate)
@@ -413,7 +422,11 @@
 
         @MainActor func keepMine() async {
             guard let session else { return }
-            session.keepMine(over: await fileData(fileURL))
+            guard session.keepMine(over: await fileData(fileURL)) else {
+                // Written again since the question: the answer was not about that.
+                onConflict?()
+                return
+            }
             fileModificationDate = modificationDate
             updateChangeCount(.done)
             _ = await save(to: fileURL, for: .forOverwriting)
@@ -437,7 +450,7 @@
                     guard let session = document.session, !session.conflict, !session.isDeleted,
                         !session.gate.isLocked
                     else { return }
-                    await session.writeWasRefused()
+                    await session.writeWasRefused(disk: await fileData(document.fileURL))
                     document.onConflict?()
                 }
                 return

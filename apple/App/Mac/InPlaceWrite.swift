@@ -39,10 +39,21 @@
         /// once coordination is granted: a write which waits for another application holds nothing.
         private nonisolated static let order = NSLock()
 
+        /// What a document needs to know between its writes.
+        struct Keeping: Sendable {
+            /// When an earlier content of the file was last added to its versions.
+            let versions: Box<Date?>
+            /// Told where a version is which could not stay in the file.
+            let kept: @Sendable (URL) -> Void
+        }
+
+        /// As often as macOS documents keep a version while they are edited.
+        private nonisolated static let versionSpacing: TimeInterval = 3600
+
         /// - Parameter keepVersion: add the result to the versions under Revert To.
         static func replace(
             _ url: URL, engine: EngineDocument, writeGuard: WriteGuard,
-            presenter: any NSFilePresenter & Sendable, keepVersion: Bool
+            presenter: any NSFilePresenter & Sendable, keepVersion: Bool, keeping: Keeping
         ) async throws -> Written {
             try await withCheckedThrowingContinuation { continuation in
                 // A thread of its own: coordination and the engine wait below.
@@ -57,7 +68,7 @@
                             defer { order.unlock() }
                             return try write(
                                 target, engine: engine, writeGuard: writeGuard,
-                                keepVersion: keepVersion)
+                                keepVersion: keepVersion, keeping: keeping)
                         }
                     }
                     continuation.resume(
@@ -68,18 +79,30 @@
 
         /// Encodes and replaces. The caller holds file coordination.
         nonisolated static func write(
-            _ target: URL, engine: EngineDocument, writeGuard: WriteGuard, keepVersion: Bool
+            _ target: URL, engine: EngineDocument, writeGuard: WriteGuard, keepVersion: Bool,
+            keeping: Keeping
         ) throws -> Written {
             let url = target.resolvingSymlinksInPath()
             let name = url.lastPathComponent
             let saved = try blocking { try await engine.saveBytes(fileName: name) }
-            switch try replaceDocument(at: url, with: saved.data, guardedBy: writeGuard) {
+            // What is about to be overwritten: the content as it was opened, then one an hour.
+            if !writeGuard.blocked,
+                keeping.versions.value.map({ -$0.timeIntervalSinceNow >= versionSpacing }) ?? true,
+                (try? NSFileVersion.addOfItem(at: url, withContentsOf: url)) != nil
+            {
+                keeping.versions.value = .now
+            }
+            switch try replaceDocument(
+                at: url, with: saved.data, guardedBy: writeGuard, kept: keeping.kept)
+            {
             case .replaced: break
             case .deleted: return .deleted
             case .changedByOthers, .unreadable, .keptAside: return .refused
             }
             let hash = contentHash(saved.data)
-            if keepVersion { _ = try? NSFileVersion.addOfItem(at: url, withContentsOf: url) }
+            if keepVersion, (try? NSFileVersion.addOfItem(at: url, withContentsOf: url)) != nil {
+                keeping.versions.value = .now
+            }
             var written = url
             written.removeAllCachedResourceValues()
             let modified = try? written.resourceValues(forKeys: [.contentModificationDateKey])

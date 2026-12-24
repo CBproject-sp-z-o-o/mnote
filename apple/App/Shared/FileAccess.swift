@@ -31,9 +31,10 @@ nonisolated struct Presenter: @unchecked Sendable {
 }
 
 /// The replacement of a document's own file: `SafeReplace`, against what the session expects there.
-nonisolated func replaceDocument(at url: URL, with data: Data, guardedBy writeGuard: WriteGuard)
-    throws -> SafeReplace.Outcome
-{
+/// - Parameter kept: told where a version is which could not stay in the file.
+nonisolated func replaceDocument(
+    at url: URL, with data: Data, guardedBy writeGuard: WriteGuard, kept: (URL) -> Void
+) throws -> SafeReplace.Outcome {
     guard !writeGuard.blocked else { return .changedByOthers }
     var meanwhile: (() -> Void)?
     #if DEBUG
@@ -42,9 +43,13 @@ nonisolated func replaceDocument(at url: URL, with data: Data, guardedBy writeGu
             return race
         }
     #endif
-    let outcome = try SafeReplace.replace(
+    var outcome = try SafeReplace.replace(
         url, with: data, base: writeGuard.base, rescue: AppDirectories.backups,
-        meanwhile: meanwhile)
+        journal: AppDirectories.pending, meanwhile: meanwhile)
+    if case .keptAside(let copy, let then) = outcome {
+        kept(copy)
+        outcome = then
+    }
     switch outcome {
     case .replaced: writeGuard.base = contentHash(data)
     case .unreadable:

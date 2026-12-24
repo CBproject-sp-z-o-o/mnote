@@ -421,6 +421,7 @@
 
         func askAboutDeletion() {
             guard let document = mnoteDocument else { return }
+            document.session?.questionShown()
             ask(
                 .deleted(
                     document.localizedName,
@@ -496,6 +497,7 @@
 
         func askAboutConflict() {
             guard let document = mnoteDocument else { return }
+            document.session?.questionShown()
             ask(
                 .conflict(
                     document.localizedName,
@@ -565,6 +567,11 @@
         private func offerRecovery() async {
             let store = DraftStore()
             store.quarantineUnreadable()
+            for left in SafeReplace.leftovers(
+                rescue: AppDirectories.backups, journal: AppDirectories.pending)
+            {
+                await tell(left)
+            }
             var shown = false
             for draft in store.orphans() {
                 switch await answer(for: draft) {
@@ -592,6 +599,23 @@
                 case .discard: store.remove(draft.id)
                 case .later: break
                 }
+            }
+        }
+
+        private func tell(_ left: SafeReplace.Leftover) async {
+            #if DEBUG
+                if Testing.argument != nil {
+                    Testing.lastError = left.message
+                    return
+                }
+            #endif
+            await withCheckedContinuation { continuation in
+                let alert = UIAlertController(
+                    title: "A version of a file was kept", message: left.message,
+                    preferredStyle: .alert)
+                alert.addAction(
+                    UIAlertAction(title: "OK", style: .default) { _ in continuation.resume() })
+                top.present(alert, animated: true)
             }
         }
 

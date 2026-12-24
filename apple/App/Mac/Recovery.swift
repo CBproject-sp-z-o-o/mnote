@@ -7,6 +7,11 @@
         static func offer() async {
             let store = DraftStore()
             store.quarantineUnreadable()
+            for left in SafeReplace.leftovers(
+                rescue: AppDirectories.backups, journal: AppDirectories.pending)
+            {
+                tell(left)
+            }
             for draft in store.orphans() {
                 switch answer(for: draft) {
                 case .recover:
@@ -22,6 +27,24 @@
                 case .later:
                     break
                 }
+            }
+        }
+
+        private static func tell(_ left: SafeReplace.Leftover) {
+            #if DEBUG
+                if Testing.argument != nil {
+                    Testing.lastError = left.message
+                    return
+                }
+            #endif
+            let alert = NSAlert()
+            alert.messageText = "A version of a file was kept"
+            alert.informativeText = left.message
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Show in Finder")
+            NSApp.activate()
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([left.copy])
             }
         }
 

@@ -303,6 +303,14 @@
                 let file = url(args.joined(separator: " "))
                 let data = try Data(contentsOf: file)
                 log("strokes \(file.lastPathComponent) \(strokeCount(data))")
+            #if os(macOS)
+                // The earlier contents under Revert To.
+                case "versions":
+                    let file = url(args.joined(separator: " "))
+                    let counts = (NSFileVersion.otherVersionsOfItem(at: file) ?? [])
+                        .compactMap { try? strokeCount(Data(contentsOf: $0.url)) }.sorted()
+                    log("versions \(file.lastPathComponent) \(counts)")
+            #endif
             #if os(iOS)
                 // Where this app puts copies, on a simulator only.
                 case "clearDocuments":

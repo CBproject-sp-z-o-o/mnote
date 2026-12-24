@@ -35,6 +35,13 @@
         nonisolated private let unread = Box<(data: Data, isRnote: Bool)?>(nil)
         nonisolated private let refused = Box(false)
         nonisolated private let vanished = Box(false)
+        nonisolated private let versions = Box<Date?>(nil)
+
+        nonisolated private var keeping: InPlaceWrite.Keeping {
+            InPlaceWrite.Keeping(versions: versions) { [weak self] copy in
+                Task { @MainActor in self?.session?.noteKeptCopy(copy) }
+            }
+        }
 
         override nonisolated class var autosavesInPlace: Bool { true }
         // Unsaved documents are kept by `DraftStore`, not by AppKit's own autosave.
@@ -64,6 +71,8 @@
         override nonisolated var fileURL: URL? {
             get { super.fileURL }
             set {
+                // Another file has versions of its own.
+                if newValue != super.fileURL { versions.value = nil }
                 super.fileURL = newValue
                 Task { @MainActor in
                     self.session?.fileURL = self.fileURL
@@ -160,6 +169,32 @@
             }
         }
 
+        /// Revert To, before AppKit replaces anything.
+        override func revertToSaved(_ sender: Any?) {
+            Task {
+                guard await mayRevert() else { return }
+                superRevertToSaved(sender)
+            }
+        }
+
+        private func superRevertToSaved(_ sender: Any?) {
+            super.revertToSaved(sender)
+        }
+
+        /// Not over a file which holds something else than we know: that is asked about.
+        func mayRevert() async -> Bool {
+            guard let session, let fileURL else { return true }
+            await writing?.value
+            switch await coordinatedRead(fileURL, presenter: Presenter(value: self)) {
+            case .data(let disk):
+                if await session.mayRevert(disk: disk) { return true }
+                askAboutConflict()
+            case .missing: await fileWasDeleted()
+            case .unreadable: report(CocoaError(.fileReadNoPermission))
+            }
+            return false
+        }
+
         /// Reload and Revert drop what the user saw when choosing, not what they drew since.
         private func keepLateStrokes(since revision: UInt64) async throws {
             guard let session, try await session.keepAside(since: revision) else { return }
@@ -171,6 +206,7 @@
             guard let session else { return }
             session.replace(engine: loaded.engine, savedData: loaded.data, gate: loaded.gate)
             engineBox.value = loaded.engine
+            versions.value = nil
             updateChangeCount(.changeCleared)
             adoptModificationDate()
         }
@@ -211,7 +247,7 @@
             }
             guard let engine = engineBox.value else { throw CocoaError(.fileWriteUnknown) }
             switch try InPlaceWrite.write(
-                url, engine: engine, writeGuard: writeGuard, keepVersion: false)
+                url, engine: engine, writeGuard: writeGuard, keepVersion: false, keeping: keeping)
             {
             case .done(let done): written.value = done.saved
             case .refused:
@@ -256,6 +292,7 @@
             }
             refused.value = false
             vanished.value = false
+            let engine = engineBox.value
             super.save(to: url, ofType: typeName, for: saveOperation) { [weak self] error in
                 MainActor.assumeIsolated {
                     guard let self else { return completionHandler(error) }
@@ -263,7 +300,7 @@
                         saveOperation != .autosaveElsewhereOperation,
                         let result = self.written.value
                     {
-                        self.didSave(result, toNewFile: isNewFile)
+                        self.didSave(result, from: engine, toNewFile: isNewFile)
                     } else if self.vanished.value {
                         Task { await self.fileWasDeleted() }
                     } else if self.refused.value, self.session?.gate.isLocked == false {
@@ -287,7 +324,7 @@
                 let done: InPlaceWrite.Done
                 switch try await InPlaceWrite.replace(
                     url, engine: engine, writeGuard: session.writeGuard, presenter: self,
-                    keepVersion: operation == .saveOperation)
+                    keepVersion: operation == .saveOperation, keeping: keeping)
                 {
                 case .done(let result): done = result
                 case .refused: return CocoaError(.userCancelled)
@@ -297,21 +334,24 @@
                 }
                 fileModificationDate = done.modified
                 updateChangeCount(withToken: changes, for: operation)
-                didSave(done.saved, hash: done.hash, toNewFile: false)
+                didSave(done.saved, hash: done.hash, from: engine, toNewFile: false)
                 return nil
             } catch {
                 return error
             }
         }
 
-        private func didSave(_ result: SaveResult, hash: String? = nil, toNewFile: Bool) {
+        private func didSave(
+            _ result: SaveResult, hash: String? = nil, from engine: EngineDocument?,
+            toNewFile: Bool
+        ) {
             guard let session else { return }
             // The content now lives in a file of the current format.
             if toNewFile {
                 session.release()
                 session.gate = SaveGate()
             }
-            session.saved(result.data, revision: result.contentRevision, hash: hash)
+            session.saved(result.data, revision: result.contentRevision, hash: hash, from: engine)
             session.refresh()
             // Drawn while the save ran.
             if session.isDirty { updateChangeCount(.changeDone) }
@@ -320,7 +360,9 @@
         private func writeWasRefused() async {
             guard let session, !session.conflict, !session.isDeleted, !session.gate.isLocked
             else { return }
-            await session.writeWasRefused()
+            var disk: Data?
+            if let fileURL { disk = await fileData(fileURL) }
+            await session.writeWasRefused(disk: disk)
             askAboutConflict()
         }
 
@@ -390,7 +432,9 @@
             await session.settle()
             switch session.status.saveStep(hasFile: fileURL != nil) {
             case .write:
-                return await write(to: fileURL!, .saveOperation)
+                return await withCheckedContinuation { continuation in
+                    Task { await writeOwnFile { continuation.resume(returning: $0) } }
+                }
             case .askWhere:
                 return await saveToChosenFile()
             case .askConflict:
@@ -412,15 +456,35 @@
         }
 
         private func write(to url: URL, _ operation: NSDocument.SaveOperationType) async -> Bool {
+            let error = await saveError(url, operation)
+            // A refusal is answered by its own question.
+            if let error, (error as? CocoaError)?.code != .userCancelled { report(error) }
+            return error == nil
+        }
+
+        private func saveError(
+            _ url: URL, _ operation: NSDocument.SaveOperationType
+        ) async -> (any Error)? {
             await withCheckedContinuation { continuation in
-                save(to: url, ofType: DocumentTypes.rnote, for: operation) { error in
-                    // A refusal is answered by its own question.
-                    if let error, (error as? CocoaError)?.code != .userCancelled {
-                        self.report(error)
-                    }
-                    continuation.resume(returning: error == nil)
+                save(to: url, ofType: DocumentTypes.rnote, for: operation) {
+                    continuation.resume(returning: $0)
                 }
             }
+        }
+
+        /// Save into the document's file. If it does not take the content, a copy is offered.
+        private func writeOwnFile(then: @escaping (Bool) -> Void) async {
+            guard let fileURL else { return then(false) }
+            guard let error = await saveError(fileURL, .saveOperation) else { return then(true) }
+            guard (error as? CocoaError)?.code != .userCancelled else { return then(false) }
+            #if DEBUG
+                if Testing.argument != nil { Testing.lastError = error.localizedDescription }
+            #endif
+            ask(
+                .unwritable(
+                    displayName, reason: error.localizedDescription,
+                    saveCopy: { Task { then(await self.saveToChosenFile()) } },
+                    cancel: { then(false) }))
         }
 
         /// The save panel. The conflict or older file stays until the new file is written.
@@ -514,23 +578,28 @@
         /// `then` tells whether nothing is left unsaved.
         private func askAboutConflict(then: @escaping (Bool) -> Void = { _ in }) {
             guard let session else { return then(false) }
+            session.questionShown()
             ask(
                 .conflict(
                     displayName,
-                    keepMine: { Task { then(await self.keepMine()) } },
+                    keepMine: { Task { await self.keepMine(then: then) } },
                     reload: { Task { then(await self.reload()) } },
                     saveCopy: { Task { then(await self.saveToChosenFile()) } },
                     cancel: { then(false) }))
-            _ = session
         }
 
-        private func keepMine() async -> Bool {
-            guard let session, let fileURL else { return false }
-            session.keepMine(over: await fileData(fileURL))
+        private func keepMine(then: @escaping (Bool) -> Void) async {
+            guard let session, let fileURL else { return then(false) }
+            guard session.keepMine(over: await fileData(fileURL)) else {
+                // Written again since the question: the answer was not about that.
+                return askAboutConflict(then: then)
+            }
+            // What is replaced goes into the versions first.
+            versions.value = nil
             adoptModificationDate()
             updateChangeCount(.changeDone)
-            if session.gate.isLocked { return false }
-            return await write(to: fileURL, .saveOperation)
+            if session.gate.isLocked { return then(false) }
+            then(await write(to: fileURL, .saveOperation))
         }
 
         /// The user's choice to have theirs: ours is dropped only once theirs could be read.
@@ -584,8 +653,7 @@
             case .close:
                 done(true)
             case .writeThenClose:
-                let saved = await write(to: fileURL!, .saveOperation)
-                done(saved && session.status == .clean)
+                await writeOwnFile { saved in done(saved && session.status == .clean) }
             case .askConflict:
                 askAboutConflict(then: done)
             case .askDeleted:
@@ -687,10 +755,11 @@
         /// `then` tells whether nothing is left unsaved.
         private func askAboutDeletion(then: @escaping (Bool) -> Void = { _ in }) {
             guard let session else { return then(false) }
+            session.questionShown()
             ask(
                 .deleted(
                     displayName,
-                    saveAgain: { Task { then(await self.keepMine()) } },
+                    saveAgain: { Task { await self.keepMine(then: then) } },
                     saveCopy: { Task { then(await self.saveToChosenFile()) } },
                     discard: {
                         session.discard()

@@ -91,6 +91,7 @@
             switch name {
             case "revert":
                 guard let url = document.fileURL else { throw CocoaError(.fileNoSuchFile) }
+                guard await document.mayRevert() else { return }
                 try document.revert(toContentsOf: url, ofType: DocumentTypes.rnote)
                 try await document.ready()
             case "duplicate":
