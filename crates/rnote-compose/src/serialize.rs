@@ -80,7 +80,7 @@ pub mod p2d_cuboid_dp3 {
 /// (De)Serialize bytes with base64 encoding
 pub mod sliceu8_base64 {
     use base64::Engine;
-    use serde::{Deserialize, Serialize};
+    use serde::Serialize;
     use serde::{Deserializer, Serializer};
 
     /// Serialize bytes as base64 encoded
@@ -90,8 +90,23 @@ pub mod sliceu8_base64 {
 
     /// Deserialize base64 encoded bytes
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        base64::engine::general_purpose::STANDARD
-            .decode(String::deserialize(d)?.as_bytes())
-            .map_err(serde::de::Error::custom)
+        d.deserialize_str(Decode)
+    }
+
+    /// Decodes from where the string is, without a copy of it first. Images are large.
+    struct Decode;
+
+    impl serde::de::Visitor<'_> for Decode {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a base64 string")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Vec<u8>, E> {
+            base64::engine::general_purpose::STANDARD
+                .decode(v)
+                .map_err(E::custom)
+        }
     }
 }

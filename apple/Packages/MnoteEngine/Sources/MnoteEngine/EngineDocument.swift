@@ -60,12 +60,15 @@ public final class EngineDocument: Sendable {
         self.init(handle, events)
     }
 
+    /// Throws `MnoteError.TooLarge` for a document which needs much memory: ask the user, then
+    /// open it again with `allowLarge`.
     public static func open(
-        data: Data, kind: FileKind = .rnote, configJSON: String? = nil
+        data: Data, kind: FileKind = .rnote, configJSON: String? = nil, allowLarge: Bool = false
     ) async throws -> EngineDocument {
         let (events, continuation) = AsyncStream.makeStream(of: EngineEvent.self)
         let handle = try await EngineCore().open(
-            data: data, kind: kind, configJson: configJSON, delegate: Relay(continuation))
+            data: data, kind: kind, configJson: configJSON, delegate: Relay(continuation),
+            allowLarge: allowLarge)
         return EngineDocument(handle, events)
     }
 
@@ -78,6 +81,14 @@ public final class EngineDocument: Sendable {
     @discardableResult
     public func push(_ samples: UnsafeBufferPointer<MnotePenSample>) -> UInt64 {
         mnote_pen_push(id, samples.baseAddress, samples.count)
+    }
+
+    /// Throw away the pen input since the last pen down, such as a palm's stroke once the Pencil
+    /// arrives. Samples pushed before belong to it, samples pushed after do not. No undo step is
+    /// added. Returns the command number, 0 if the document takes none.
+    @discardableResult
+    public func discardCurrentInput() -> UInt64 {
+        mnote_pen_discard(id)
     }
 
     @discardableResult

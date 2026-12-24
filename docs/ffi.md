@@ -76,6 +76,12 @@ use it yet. Modifier bits: shift 1, ctrl 2 (send Command as ctrl), alt 4.
 Pen buttons and other shortcuts: `handle.shortcut(key:)`. Keys: `handle.key(key:modifiers:)`.
 Committed text: `handle.text(text:)`. Marked (IME) text is not supported yet.
 
+`mnote_pen_discard` (`document.discardCurrentInput()`) removes what the pen has done since its last
+down, for a palm or finger stroke when the Pencil arrives or a second finger lands. Nothing is added
+to the undo history. It is queued with the samples: those pushed before it belong to the discarded
+input, so push none of that touch afterwards, a later move would start a new stroke. Push from one
+thread, so that the order is the one you mean. With no input in progress it does nothing.
+
 ## Camera
 
 The host owns pan and zoom: transform the last frame on the GPU at once, then call
@@ -144,13 +150,48 @@ Configs are the engine's serde JSON: pens (`PensConfig`), engine (`EngineConfig`
 (`DocumentConfig`). Read, change, write back. `EngineCore.defaultConfigJson()` gives
 `{"document": ..., "engine": ...}`, which `newDocument` accepts, partially too.
 
+## Large documents
+
+Bitmap pages are saved as raw pixels in base64: an imported A4 page is about 11.5 MB of pixels, so
+a note with a few dozen of them decompresses to gigabytes-worth of text quickly. No size is
+refused. `open` fails with `.TooLarge(decompressedBytes, neededBytes)` when the estimated memory is
+above `EngineCore.largeDocumentBytes()`: a quarter of physical memory, on iOS at most half of
+`os_proc_available_memory()`. Ask the user ("This document needs about X GB. Open anyway?") and
+call `open` again with `allowLarge: true`. Do this for drafts and autosaves too, and never delete
+one because of this error. With `allowLarge` the app can still be killed for memory.
+
+`neededBytes` is the decompressed size for files of version 0.15, which are read in pieces, and
+three times that for older `.rnote` and `.xopp` files, which are held whole.
+
+Measured peak footprint (Mac, text pages), loading only / open and scroll through / also save:
+
+| document | decompressed | load | scroll | save |
+|---|---|---|---|---|
+| 100 bitmap A4 pages | 0.77 GB | 0.68 GB (was 1.53) | 0.75 GB | 0.81 GB (was 2.3) |
+| 200 bitmap A4 pages | 1.54 GB | 1.32 GB (was 3.0) | 1.40 GB | 1.49 GB (was 4.5) |
+| 200 vector A4 pages | 0.40 GB | 0.54 GB (was 0.89) | 0.68 GB | 0.70 GB (was 1.35) |
+
+A 500 MB budget for 200 pages is not met with either kind of import: all pages are kept in memory.
+
 ## Untrusted files
 
-`open` refuses, with `.Load`, a file which decompresses to more than 512 MiB, a `.rnote` with an
-SVG image nested more than 512 deep, and a `.xopp` whose XML is nested more than 100 deep or has a
-document type declaration. SVG and stroke content imports are checked the same way. Deeply nested XML would
-overflow the parser's stack, which ends the process and cannot be caught. JSON nesting is limited
-to 128 by serde_json. Parsing runs on rayon workers, the engine on its own thread (8 MiB stacks).
+`open` refuses, with `.Load`, a `.rnote` with an SVG image nested more than 1024 deep, and a
+`.xopp` whose XML is nested more than 100 deep or has a document type declaration. Deeply nested
+XML would overflow the parser's stack, which ends the process and cannot be caught. A compressed
+bomb is not told apart from a large document: it gets `.TooLarge`, found without holding it in
+memory. JSON nesting is limited to 128 by serde_json. Parsing runs on rayon workers, the engine on
+its own thread (8 MiB stacks).
+
+### Limits
+
+| limit | can a real file hit it? | what happens |
+|---|---|---|
+| SVG nesting 512 at import | no, drawings are a few dozen deep | the import fails with a message. Above about 500 the drawing is accepted but the renderer refuses to draw it (as in rnote); it stays in the file |
+| SVG nesting 1024 in documents | no, more than an import takes | `open` fails with `.Load` |
+| `.xopp` XML depth 100 | no, the format is 4 deep | `open` fails with `.Load` |
+| 10 000 pages | hardly, e.g. one stroke dragged very far away | `pageBounds` lists 10 000; page exports fail with a message instead of leaving pages out. Saving and selection export are not affected |
+| 4096 hitboxes per shape | a shape longer than about 61 000 points | selecting and erasing it get coarser. Not saved, nothing lost |
+| 3 000 000 dots per textured line | only a file with absurd sizes | it is drawn and exported sparser. The stroke is saved unchanged |
 
 ## Errors
 

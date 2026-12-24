@@ -50,7 +50,7 @@ fn gzip(data: &[u8]) -> Vec<u8> {
 }
 
 fn open_result(data: Vec<u8>, kind: FileKind) -> Result<(), MnoteError> {
-    block_on(EngineCore::new().open(data, kind, None, None)).map(|_| ())
+    block_on(EngineCore::new().open(data, kind, None, None, false)).map(|_| ())
 }
 
 #[track_caller]
@@ -123,26 +123,40 @@ fn broken_and_truncated_gzip() {
     );
 }
 
-#[test]
-fn a_gzip_bomb_takes_little_memory() {
-    let _serial = serial();
-    // A little over a GiB of white space in a few MB.
+/// `size` bytes of white space in a few MB.
+fn bomb(size: u64) -> Vec<u8> {
     let block = vec![b' '; 1 << 20];
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     encoder.write_all(b"{\"data\":").unwrap();
-    for _ in 0..1100 {
+    for _ in 0..size.div_ceil(block.len() as u64) {
         encoder.write_all(&block).unwrap();
     }
-    let bomb = encoder.finish().unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn a_bomb_beyond_the_memory_budget_asks_first() {
+    let _serial = serial();
+    let budget = EngineCore::new().large_document_bytes();
+    assert!(budget >= 512 << 20, "{budget}");
+    let data = bomb(budget);
 
     for kind in [FileKind::Rnote, FileKind::Xopp] {
         let before = LIVE.load(Ordering::Relaxed);
         PEAK.store(before, Ordering::Relaxed);
-        refused("bomb", bomb.clone(), kind);
+        let result = open_result(data.clone(), kind);
+        assert!(
+            matches!(result, Err(MnoteError::TooLarge { decompressed_bytes, .. })
+                if decompressed_bytes > budget),
+            "{kind:?}: {result:?}"
+        );
         let used = PEAK.load(Ordering::Relaxed) - before;
         assert!(used < 200 << 20, "{kind:?} took {} MiB", used >> 20);
     }
-    assert!(source_format_version(bomb).is_err());
+    // Below the budget it is read, and is no document.
+    assert!(source_format_version(bomb(100 << 20)).is_err());
+    refused("small bomb", bomb(100 << 20), FileKind::Rnote);
+    refused("small bomb", bomb(100 << 20), FileKind::Xopp);
 }
 
 #[test]
@@ -167,7 +181,7 @@ fn numbers_out_of_range_and_wrong_types() {
     // In range for JSON: it may open, but must not take the process down.
     for value in ["1e300", "-1e300", "0", "-5", "18446744073709551615"] {
         if let Ok(doc) =
-            block_on(EngineCore::new().open(with_width(value), FileKind::Rnote, None, None))
+            block_on(EngineCore::new().open(with_width(value), FileKind::Rnote, None, None, false))
         {
             set_camera(doc.id(), (0.0, 0.0), 1.0, (800.0, 600.0));
             let _ = block_on(doc.page_bounds());
@@ -220,7 +234,7 @@ fn hostile_xopp() {
              <background type=\"solid\" color=\"#ffffffff\" style=\"plain\"/><layer/></page></xournal>"
         ));
         // Either way, without taking the process down.
-        if let Ok(doc) = block_on(EngineCore::new().open(file, FileKind::Xopp, None, None)) {
+        if let Ok(doc) = block_on(EngineCore::new().open(file, FileKind::Xopp, None, None, false)) {
             let _ = block_on(doc.page_bounds());
             block_on(doc.flush()).unwrap();
         }
@@ -257,7 +271,9 @@ fn deeply_nested_svg_images() {
         assert!(import(&doc, svg(depth)).is_err(), "imported depth {depth}");
         let file = gzip(format!("{}{}{}", &json[..start], svg(depth), &json[end..]).as_bytes());
         // Either way, without taking the process down.
-        if let Ok(opened) = block_on(EngineCore::new().open(file, FileKind::Rnote, None, None)) {
+        if let Ok(opened) =
+            block_on(EngineCore::new().open(file, FileKind::Rnote, None, None, false))
+        {
             set_camera(opened.id(), (0.0, 0.0), 1.0, (800.0, 600.0));
             let _ = block_on(opened.thumbnail(64, None));
             let _ = block_on(opened.export(ExportSpec::Document {

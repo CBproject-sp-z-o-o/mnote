@@ -5,6 +5,7 @@ mod common;
 use common::*;
 use futures::executor::block_on;
 use mnote_ffi::capi::MnotePenPhase::{Down, Move, Up};
+use mnote_ffi::capi::mnote_pen_discard;
 use mnote_ffi::frame::MnoteOverlayKind;
 use mnote_ffi::{EditKey, ImportKind, ImportOptions, KeyModifiers, MnoteError, PenStyle, TextAttr};
 use rnote_engine::strokes::Stroke;
@@ -262,7 +263,8 @@ fn undo_selection_clipboard_import_export() {
             vec![1, 2, 3, 4, 5],
             mnote_ffi::FileKind::Rnote,
             None,
-            None
+            None,
+            false,
         ))
         .is_err()
     );
@@ -445,4 +447,49 @@ fn a_dragged_selection_keeps_its_group() {
     doc.close();
     let _ = released;
     assert_eq!(group_of(&dragged).unwrap().3, items);
+}
+
+/// A stroke in progress of `n` samples, the pen still down.
+fn pen_down(doc: u64, y: f64, n: usize) -> u64 {
+    let t = uptime();
+    let samples: Vec<_> = (0..n)
+        .map(|i| {
+            let phase = if i == 0 { Down } else { Move };
+            sample(100.0 + (i % 400) as f64, y, t + i as f64 * 0.008, phase)
+        })
+        .collect();
+    push(doc, &samples)
+}
+
+#[test]
+fn discarded_input_leaves_no_trace_and_keeps_its_place_in_the_queue() {
+    let _serial = serial();
+    let (doc, _) = new_document();
+    let id = doc.id();
+    set_camera(id, (0.0, 0.0), 1.0, (800.0, 600.0));
+    draw_stroke(id, (100.0, 100.0));
+    let before = block_on(doc.flush()).unwrap();
+
+    // More samples than one queued piece holds, all pushed before the discard. Nothing waits
+    // in between, so the queue alone keeps the order.
+    pen_down(id, 200.0, 10_000);
+    let discarded = mnote_pen_discard(id);
+    assert!(discarded > 0);
+    draw_stroke(id, (100.0, 300.0));
+    let after = block_on(doc.flush()).unwrap();
+    assert!(after.content_revision > before.content_revision);
+    assert_eq!(stroke_count(save(&doc)), 2);
+    // One undo step for the second stroke, one for the first, none for the discarded one.
+    doc.undo();
+    assert_eq!(stroke_count(save(&doc)), 1);
+    doc.undo();
+    assert_eq!(stroke_count(save(&doc)), 0);
+    assert!(!block_on(doc.flush()).unwrap().can_undo);
+
+    // With no input in progress nothing happens.
+    let idle = block_on(doc.flush()).unwrap().content_revision;
+    mnote_pen_discard(id);
+    assert_eq!(block_on(doc.flush()).unwrap().content_revision, idle);
+    doc.close();
+    assert_eq!(mnote_pen_discard(id), 0);
 }

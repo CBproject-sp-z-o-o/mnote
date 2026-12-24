@@ -26,7 +26,7 @@ use super::{FileFormatLoader, FileFormatSaver};
 use crate::engine::EngineSnapshot;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use tracing::debug;
 
 /// Compress bytes with gzip.
@@ -90,15 +90,102 @@ impl RnoteFile {
     pub const SEMVER: &'static str = crate::utils::crate_version();
 }
 
+/// The bytes of a `.rnote` file of the current version holding the snapshot.
+///
+/// Writes the same JSON as [RnoteFile::save_as_bytes], without first building it as a JSON value,
+/// which takes half of the time of saving a large document. It is compressed while it is being
+/// written, on a second thread, so that it is never in memory as a whole.
+pub(crate) fn save_engine_snapshot(snapshot: &EngineSnapshot) -> anyhow::Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Wrapper<'a> {
+        version: semver::Version,
+        data: Data<'a>,
+    }
+    #[derive(Serialize)]
+    struct Data<'a> {
+        engine_snapshot: &'a EngineSnapshot,
+    }
+
+    let wrapper = Wrapper {
+        version: semver::Version::parse(RnoteFile::SEMVER).unwrap(),
+        data: Data {
+            engine_snapshot: snapshot,
+        },
+    };
+    // Bounded, so that the chunks do not pile up when compressing is the slower of the two.
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+
+    std::thread::scope(|scope| {
+        let compressor = std::thread::Builder::new()
+            .name("rnote-compress".into())
+            .spawn_scoped(scope, move || -> std::io::Result<Vec<u8>> {
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(5));
+                for chunk in receiver {
+                    encoder.write_all(&chunk)?;
+                }
+                encoder.finish()
+            })?;
+
+        let mut writer = BufWriter::with_capacity(SAVE_CHUNK, ChannelWriter(sender));
+        let serialized = wrapper
+            .serialize(&mut serde_json::Serializer::with_formatter(
+                &mut writer,
+                AsThroughValue,
+            ))
+            .and_then(|()| writer.flush().map_err(serde_json::Error::io));
+        // Closes the channel, which ends the compressor.
+        drop(writer);
+        let compressed = compressor
+            .join()
+            .map_err(|_| anyhow::anyhow!("compressing panicked."))?;
+        serialized.context("Serializing RnoteFileWrapper failed.")?;
+        compressed.context("compressing bytes failed.")
+    })
+}
+
+/// Writes numbers as they come out after going through an [ijson::IValue]: the sign of zero is
+/// lost there, and `f32`s become `f64`s.
+struct AsThroughValue;
+
+impl serde_json::ser::Formatter for AsThroughValue {
+    fn write_f32<W: ?Sized + Write>(&mut self, writer: &mut W, value: f32) -> std::io::Result<()> {
+        self.write_f64(writer, value.into())
+    }
+
+    fn write_f64<W: ?Sized + Write>(&mut self, writer: &mut W, value: f64) -> std::io::Result<()> {
+        let value = if value == 0.0 { 0.0 } else { value };
+        serde_json::ser::CompactFormatter.write_f64(writer, value)
+    }
+}
+
+/// The size of the chunks handed to the compressor.
+const SAVE_CHUNK: usize = 256 << 10;
+
+struct ChannelWriter(std::sync::mpsc::SyncSender<Vec<u8>>);
+
+impl Write for ChannelWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .send(buf.to_vec())
+            .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Loads the engine snapshot of a `.rnote` file.
 ///
 /// Files of the current version are read straight into the engine types, the strokes in parallel.
 /// Everything else goes through JSON values, where older versions are converted.
 pub(crate) fn load_engine_snapshot(bytes: &[u8]) -> anyhow::Result<EngineSnapshot> {
-    let json = decompress_from_gzip(bytes).context("decompressing bytes failed.")?;
-    if let Some(snapshot) = current::parse(&json) {
+    if let Some(snapshot) = current::parse(bytes) {
         return Ok(snapshot);
     }
+    let json = decompress_from_gzip(bytes).context("decompressing bytes failed.")?;
     let rnote_file = load_from_json(&json).context("loading RnoteFile from bytes failed.")?;
     Ok(ijson::from_value(&rnote_file.engine_snapshot)?)
 }
@@ -197,6 +284,67 @@ impl FileFormatSaver for RnoteFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Upstream saves through a JSON value, the files have to hold the same bytes.
+    fn assert_saved_as_through_a_value(snapshot: &EngineSnapshot) {
+        let through_value = RnoteFile {
+            engine_snapshot: ijson::to_value(snapshot).unwrap(),
+        }
+        .save_as_bytes("")
+        .unwrap();
+        let direct = save_engine_snapshot(snapshot).unwrap();
+        let (through_value, direct) = (
+            decompress_from_gzip(&through_value).unwrap(),
+            decompress_from_gzip(&direct).unwrap(),
+        );
+        let differs = through_value.iter().zip(&direct).position(|(a, b)| a != b);
+        if let Some(at) = differs {
+            let context = |bytes: &[u8]| {
+                String::from_utf8_lossy(&bytes[at.saturating_sub(60)..(at + 40).min(bytes.len())])
+                    .into_owned()
+            };
+            panic!("{}\n{}", context(&through_value), context(&direct));
+        }
+        assert_eq!(through_value.len(), direct.len());
+    }
+
+    #[test]
+    fn snapshots_are_saved_as_through_a_json_value() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../misc/file-tests");
+        let mut files = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rnote") {
+                let snapshot = load_engine_snapshot(&std::fs::read(path).unwrap()).unwrap();
+                assert_saved_as_through_a_value(&snapshot);
+                files += 1;
+            }
+        }
+        assert_eq!(files, 6);
+
+        // Numbers that the two ways could write differently.
+        for x in [
+            -0.0,
+            -0.0001,
+            1.0,
+            -3.0,
+            0.1 + 0.2,
+            1e-7,
+            1e16,
+            1e21,
+            1.5e300,
+            9_007_199_254_740_993.0,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            let mut snapshot = EngineSnapshot::default();
+            snapshot.document.x = x;
+            snapshot.document.config.background.color.r = x;
+            snapshot.chrono_counter = u32::MAX;
+            assert_saved_as_through_a_value(&snapshot);
+        }
+    }
 
     #[test]
     fn size_trailer_does_not_drive_preallocation() {

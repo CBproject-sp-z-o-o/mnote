@@ -7,9 +7,11 @@ use rnote_compose::penpath::Element;
 use rnote_engine::Engine;
 use rnote_engine::engine::{EngineConfig, EngineConfigShared, Presentation};
 use rnote_engine::pens::PenStyle;
+use rnote_engine::strokes::Stroke;
 use rnote_engine::strokes::textstroke::{FontStyle, TextAttribute};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
+use unicode_segmentation::UnicodeSegmentation;
 
 struct Host {
     engine: Engine,
@@ -233,5 +235,59 @@ fn random_typewriter_edits() {
             }
         }
         host.present();
+    }
+}
+
+fn texts(engine: &Engine) -> Vec<String> {
+    engine
+        .take_snapshot()
+        .stroke_components
+        .values()
+        .filter_map(|stroke| match stroke.as_ref() {
+            Stroke::TextStroke(textstroke) => Some(textstroke.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Typed text ends up in the typed order, also when it joins its neighbours into one grapheme.
+#[test]
+fn typing_in_the_middle_of_a_text() {
+    const CASES: [(&str, &str, &str); 10] = [
+        ("क", "\u{94d}x", "त"),
+        ("x", "क\u{94d}त\u{93f}", "y"),
+        ("👨", "\u{200d}x", "👩"),
+        ("a", "👩‍👩‍👧 b", "c"),
+        ("🇵🇱", "🇫🇷x", "🇩🇪"),
+        ("\u{1100}", "\u{1161}\u{11a8}x", "b"),
+        ("\u{1100}\u{1161}", "\u{11a8}\u{1100}", "\u{1102}\u{1161}"),
+        ("e", "\u{301}x", "f"),
+        ("ab", "\u{301}\u{302}y", "cd"),
+        ("a", "\u{1f3fd}\u{fe0f}z", "👍"),
+    ];
+    for (prefix, typed, suffix) in CASES {
+        // one character at a time as text or as key presses, and all at once
+        for way in 0..3 {
+            let mut host = Host::new();
+            let _ = host.engine.insert_text(
+                format!("{prefix}{suffix}"),
+                Some(Vector2::new(100.0, 100.0)),
+            );
+            for _ in suffix.graphemes(true) {
+                host.key(KeyboardKey::NavLeft, &[]);
+            }
+            match way {
+                0 => typed.chars().for_each(|c| host.text(&c.to_string())),
+                1 => typed
+                    .chars()
+                    .for_each(|c| host.key(KeyboardKey::Unicode(c), &[])),
+                _ => host.text(typed),
+            }
+            assert_eq!(
+                texts(&host.engine),
+                [format!("{prefix}{typed}{suffix}")],
+                "{prefix:?} {typed:?} {suffix:?} way {way}"
+            );
+        }
     }
 }

@@ -178,3 +178,12 @@ private let camera = MnoteCamera(
     #expect(content.pathElements.count > 0)
     #expect(frame.overlayItems.contains { $0.kind == MnoteOverlayKind_Group.rawValue })
 }
+
+@Test(.timeLimit(.minutes(1))) func discardedInputIsNotSaved() async throws {
+    let document = try EngineDocument()
+    document.setCamera(camera)
+    document.push([sample(100, 100, CACurrentMediaTime(), 0), sample(200, 100, CACurrentMediaTime(), 1)])
+    #expect(document.discardCurrentInput() > 0)
+    let state = try await document.handle.flush()
+    #expect(!state.canUndo)
+}
