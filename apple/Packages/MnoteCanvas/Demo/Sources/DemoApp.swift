@@ -14,6 +14,8 @@ import UniformTypeIdentifiers
 ///   --snapshot PATH write a PNG of the canvas
 ///   --out PATH      write the report there too
 ///   --quit          exit when done
+///   --quick         replay 8 strokes, report, leave full screen
+///   --pan           with --quick: move a page edge quickly left and right instead
 ///   --fullscreen    (macOS) measure in a full screen window
 struct Arguments {
     let all = CommandLine.arguments
@@ -105,7 +107,7 @@ final class DemoModel {
                     NSApplication.shared.activate()
                     window.makeKeyAndOrderFront(nil)
                     window.toggleFullScreen(nil)
-                    try await Task.sleep(for: .seconds(3))
+                    try await Task.sleep(for: .seconds(1.5))
                     log("full screen \(window.styleMask.contains(.fullScreen)) size \(window.frame.size)")
                 }
             #endif
@@ -127,6 +129,28 @@ final class DemoModel {
                 try await Task.sleep(for: .seconds(1))
             }
             if arguments.has("--manipulate") { try await manipulate(controller, document) }
+            if arguments.has("--quick") {
+                if arguments.has("--pan") {
+                    controller.setZoom(3, anchor: .zero)
+                    controller.resetStatistics()
+                    for i in 0..<300 {
+                        controller.scroll(by: [i / 20 % 2 == 0 ? 40 : -40, 0])
+                        try await Task.sleep(for: .seconds(1.0 / 60))
+                    }
+                    log("== panning sideways\n" + controller.statistics.summary)
+                } else {
+                    controller.resetStatistics()
+                    await EventReplayer.replay(.synthetic(strokes: 8), into: controller)
+                    try await Task.sleep(for: .seconds(0.3))
+                    log("== inking\n" + controller.statistics.summary)
+                }
+                #if os(macOS)
+                    if let window = NSApplication.shared.windows.first, window.styleMask.contains(.fullScreen) {
+                        window.toggleFullScreen(nil)
+                        try await Task.sleep(for: .seconds(1))
+                    }
+                #endif
+            }
             if arguments.has("--bench") { try await bench(controller) }
             if let path = arguments.value("--snapshot") {
                 try snapshot(controller, to: URL(filePath: path))

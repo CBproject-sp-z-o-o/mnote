@@ -351,3 +351,16 @@ func renderPixels(_ renderer: CanvasRenderer, _ camera: CanvasCamera) throws -> 
     }
 }
 #endif
+
+#if os(macOS)
+    /// Full screen and window present alike: with the display sync, input took 3 to 4 refreshes to the
+    /// screen in full screen; without it and with three drawables, macOS may scan out directly and tear.
+    @Suite(.serialized) struct PresentationTests {
+        @Test func neverSyncedTwoDrawables() throws {
+            let view = MacCanvas(controller: try CanvasController(source: FakeSource()))
+            let layer = try #require(view.layer as? CAMetalLayer)
+            #expect(!layer.displaySyncEnabled)
+            #expect(layer.maximumDrawableCount == 2)
+        }
+    }
+#endif
