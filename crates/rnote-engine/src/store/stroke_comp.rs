@@ -228,12 +228,20 @@ impl StrokeStore {
     /// Changes the geometry of the strokes and keeps the R-tree up to date.
     fn transform_strokes(&mut self, keys: &[StrokeKey], f: impl Fn(&mut Stroke) + Sync) {
         let bounds = self.edit_strokes(keys, |stroke| {
-            let before = stroke.clone();
             f(stroke);
-            keep_drawable(stroke, &before);
             stroke.bounds()
         });
         self.key_tree.update_with_keys(bounds);
+    }
+
+    /// [Self::transform_strokes] for moving and resizing, which must not push strokes out of what
+    /// can be drawn.
+    fn move_strokes(&mut self, keys: &[StrokeKey], f: impl Fn(&mut Stroke) + Sync) {
+        self.transform_strokes(keys, |stroke| {
+            let before = stroke.clone();
+            f(stroke);
+            keep_drawable(stroke, &before);
+        });
     }
 
     /// Prepare moving the strokes many times in a row with [Self::drag_strokes]. Returns them as
@@ -366,7 +374,7 @@ impl StrokeStore {
     ///
     /// The strokes then need to update their geometry and rendering.
     pub(crate) fn translate_strokes(&mut self, keys: &[StrokeKey], offset: Vector2) {
-        self.transform_strokes(keys, |stroke| stroke.translate(offset));
+        self.move_strokes(keys, |stroke| stroke.translate(offset));
     }
 
     /// Translate the stroke rendering images.
@@ -391,7 +399,7 @@ impl StrokeStore {
     /// Strokes then need to update their rendering.
     #[cfg(test)]
     pub(crate) fn rotate_strokes(&mut self, keys: &[StrokeKey], angle: f64, center: Vector2) {
-        self.transform_strokes(keys, |stroke| stroke.rotate(angle, center));
+        self.move_strokes(keys, |stroke| stroke.rotate(angle, center));
     }
 
     /// Scale the strokes with a pivot as the scaling origin.
@@ -404,7 +412,7 @@ impl StrokeStore {
         scale: Vector2,
         pivot: Vector2,
     ) {
-        self.transform_strokes(keys, |stroke| {
+        self.move_strokes(keys, |stroke| {
             stroke.translate(-pivot);
             stroke.scale(scale);
             stroke.translate(pivot);
