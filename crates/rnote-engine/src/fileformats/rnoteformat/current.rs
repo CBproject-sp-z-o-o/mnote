@@ -8,14 +8,14 @@
 //! elements of `data.engine_snapshot.stroke_components` out, and parses them and what is left the
 //! same way. Whenever in doubt it returns nothing, and the file is read the plain way.
 
-use super::{RnoteFileMaj0Min15, RnotefileWrapper};
+use super::{AsThroughValue, RnoteFileMaj0Min15, RnotefileWrapper};
 use crate::engine::EngineSnapshot;
 use crate::store::StrokeKey;
 use crate::strokes::{Stroke, TextStroke};
 use flate2::read::MultiGzDecoder;
 use ijson::IValue;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use slotmap::SlotMap;
 use std::fmt::Write;
 use std::io::Read;
@@ -32,10 +32,47 @@ const PATH: [&[u8]; 3] = [b"data", b"engine_snapshot", b"stroke_components"];
 const MAX_KEY: usize = 64;
 
 /// A slot of a [SlotMap] as it is serialized.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Slot {
     value: Option<Stroke>,
     version: u32,
+}
+
+/// The way the plain path reads a slot. Slow, mostly for the many small strings of the keys.
+fn through_value(json: &[u8]) -> Option<Slot> {
+    let value: IValue = serde_json::from_slice(json).ok()?;
+    ijson::from_value(&value).ok()
+}
+
+/// Reads a slot straight into its type, if it is written exactly as saving writes it. Then there
+/// is nothing in it which the two ways could see differently: no unknown or repeated keys, and no
+/// other spellings of values. Saved files are like that, and this is several times as fast.
+fn canonical(json: &[u8]) -> Option<Slot> {
+    /// Takes only the bytes that are expected.
+    struct Same<'a>(&'a [u8]);
+
+    impl std::io::Write for Same<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .strip_prefix(buf)
+                .ok_or(std::io::ErrorKind::InvalidData)?;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let slot: Slot = serde_json::from_slice(json).ok()?;
+    let mut same = Same(json);
+    slot.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut same,
+        AsThroughValue,
+    ))
+    .ok()?;
+    same.0.is_empty().then_some(slot)
 }
 
 /// The slots, parsed batch by batch.
@@ -65,8 +102,7 @@ impl Slots {
             .batch
             .par_iter()
             .map(|json| {
-                let value: IValue = serde_json::from_slice(json).ok()?;
-                let slot: Slot = ijson::from_value(&value).ok()?;
+                let slot = canonical(json).or_else(|| through_value(json))?;
                 Some((slot.value.map(Arc::new), slot.version))
             })
             .collect::<Option<Vec<_>>>()?;
@@ -382,23 +418,32 @@ mod tests {
         true
     }
 
-    /// A small document with a few strokes of the test file.
+    /// A few strokes of the test file as saving writes them, and the rest of its snapshot.
     fn small_document() -> (String, String) {
         let file = include_bytes!("../../../../../misc/file-tests/v0-15-0-test.rnote");
-        let json = super::super::decompress_from_gzip(file).unwrap();
+        let loaded = super::super::load_plain(file).unwrap();
+        let saved = super::super::save_engine_snapshot(&loaded).unwrap();
+        let json = super::super::decompress_from_gzip(&saved).unwrap();
+        let mut splitter = Splitter::default();
+        splitter.feed(&json).unwrap();
+        let small = splitter
+            .slots
+            .batch
+            .iter()
+            .filter(|s| s.len() < 2000 && !s.starts_with(br#"{"value":null"#))
+            .take(3)
+            .map(|s| {
+                assert!(canonical(s).is_some(), "saved strokes are read directly");
+                std::str::from_utf8(s).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(small.len(), 3);
+        let slots = format!(
+            r#"[{{"value":null,"version":0}},{},{{"value":null,"version":2}}]"#,
+            small.join(",")
+        );
         let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
         let mut snapshot = json["data"]["engine_snapshot"].clone();
-        let slots = snapshot["stroke_components"].as_array().unwrap();
-        let mut small = vec![slots[0].clone()];
-        small.extend(
-            slots[1..]
-                .iter()
-                .filter(|s| !s["value"].is_null() && s.to_string().len() < 2000)
-                .take(3)
-                .cloned(),
-        );
-        small.push(serde_json::json!({"value": null, "version": 2}));
-        let slots = serde_json::Value::Array(small).to_string();
         snapshot
             .as_object_mut()
             .unwrap()
@@ -477,6 +522,46 @@ mod tests {
         let at = invalid_utf8.iter().position(|b| *b == b'#').unwrap();
         invalid_utf8[at] = 0xff;
         check(&invalid_utf8);
+    }
+
+    #[test]
+    fn mutated_strokes_read_directly() {
+        use rand::{RngExt, SeedableRng};
+        let (slots, _) = small_document();
+        let mut splitter = Splitter::default();
+        splitter
+            .feed(
+                format!(r#"{{"data":{{"engine_snapshot":{{"stroke_components":{slots}}}}}}}"#)
+                    .as_bytes(),
+            )
+            .unwrap();
+        const BYTES: &[u8] = b"{}[],:\"\\ 0123456789.-eE+a";
+        let mut rng = rand_pcg::Pcg64::seed_from_u64(0x736c6f74);
+        let mut direct = 0;
+        for stroke in &splitter.slots.batch[1..4] {
+            for _ in 0..5000 {
+                let mut json = stroke.clone();
+                let at = rng.random_range(0..json.len());
+                let byte = BYTES[rng.random_range(0..BYTES.len())];
+                match rng.random_range(0..3) {
+                    0 => json[at] = byte,
+                    1 => json.insert(at, byte),
+                    _ => drop(json.remove(at)),
+                }
+                if let Some(slot) = canonical(&json) {
+                    let plain = through_value(&json).expect("only read directly");
+                    assert_eq!(slot.version, plain.version);
+                    assert_eq!(
+                        serde_json::to_value(&slot.value).unwrap(),
+                        serde_json::to_value(&plain.value).unwrap(),
+                        "{}",
+                        String::from_utf8_lossy(&json)
+                    );
+                    direct += 1;
+                }
+            }
+        }
+        assert!(direct > 100, "{direct} read directly");
     }
 
     #[test]
