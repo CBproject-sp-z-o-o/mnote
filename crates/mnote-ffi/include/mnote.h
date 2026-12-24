@@ -45,6 +45,8 @@ typedef enum MnoteOverlayKind : uint32_t {
   MnoteOverlayKind_ClipPush = 2,
   MnoteOverlayKind_ClipPop = 3,
   MnoteOverlayKind_Raster = 4,
+  // Draw the group at `MnoteOverlayItem.group`. Only after overlay groups were turned on.
+  MnoteOverlayKind_Group = 5,
 } MnoteOverlayKind;
 
 // `MnotePathElement.verb`, with 1, 1, 2, 3 and 0 points.
@@ -163,6 +165,8 @@ typedef struct MnoteOverlayItem {
   size_t dash_len;
   // Raster: index in `MnoteFrameView.rasters`.
   size_t raster;
+  // Group: index in `MnoteFrameView.groups`.
+  size_t group;
 } MnoteOverlayItem;
 
 typedef struct MnotePathElement {
@@ -181,6 +185,30 @@ typedef struct MnoteRaster {
   // Affine a, b, c, d, tx, ty mapping pixels to document coordinates.
   double transform[6];
 } MnoteRaster;
+
+// The items of a group, in its own coordinates. They never change for one id, and are the same
+// memory in every frame which shows the group. They contain no groups.
+typedef struct MnoteGroupContent {
+  const struct MnoteOverlayItem *items;
+  size_t item_count;
+  const struct MnotePathElement *path;
+  size_t path_count;
+  const double *dashes;
+  size_t dash_count;
+  const struct MnoteRaster *rasters;
+  size_t raster_count;
+} MnoteGroupContent;
+
+// Items which move together, such as the highlight of a selection.
+typedef struct MnoteGroup {
+  // Unique for the content, never reused. Build what you draw once per id.
+  uint64_t id;
+  // Affine a, b, c, d, tx, ty from group to document coordinates. Applies to the paths and
+  // raster transforms, not to stroke widths and dashes, which are document lengths.
+  double transform[6];
+  // Valid as long as the frame.
+  const struct MnoteGroupContent *content;
+} MnoteGroup;
 
 // Draw order: page, images, overlay items. Pointers are null when their count is 0.
 typedef struct MnoteFrameView {
@@ -215,6 +243,8 @@ typedef struct MnoteFrameView {
   size_t raster_count;
   // The engine wants `mnote_tick` for the next display frame.
   bool animating;
+  const struct MnoteGroup *groups;
+  size_t group_count;
 } MnoteFrameView;
 
 #ifdef __cplusplus
