@@ -21,8 +21,7 @@ Limits:
   shape between clicks and text editing.
 - A finger stroke which moved less than 50 points and is younger than half a second is discarded when a
   second finger or a system gesture takes over; when the Pencil arrives, age does not count (palm). Longer
-  ones are kept. Discarding needs `CanvasSource.canvasDiscard`, which `EngineDocument` does not have yet:
-  until then those strokes end with Up too.
+  ones are kept.
 - In full screen the layer syncs to the display and takes three drawables: with two, `nextDrawable` held
   the main thread for 32 ms and halved the frame rate. Input reaches the screen about one refresh later
   than in a window (2.8 against 1.5 at 60 Hz).

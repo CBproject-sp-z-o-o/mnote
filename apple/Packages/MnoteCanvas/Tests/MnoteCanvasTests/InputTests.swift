@@ -220,7 +220,7 @@ private func phases(_ samples: [MnotePenSample]) -> [MnotePenPhase] { samples.co
         #expect(!controller.isPenDown)
     }
 
-    /// The engine of today: the ink stays, to be undone by hand.
+    /// The ink stays then, to be undone by hand.
     @Test func aSourceWhichCannotDiscardGetsUp() throws {
         let source = FakeSource()
         let controller = try controller(source)

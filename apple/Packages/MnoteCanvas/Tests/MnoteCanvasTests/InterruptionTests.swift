@@ -77,6 +77,24 @@ import Testing
         #expect(try state.canUndo)
     }
 
+    /// A palm or the first finger of a pinch: no ink, no undo step, and the selection stays.
+    @Test func aDiscardedStrokeLeavesNothing() async throws {
+        try await send(MnotePenPhase_Down, 100, 100)
+        try await send(MnotePenPhase_Move, 110, 104)
+        controller.giveUpFingerStroke(.secondFinger)
+        try await settle()
+        #expect(!controller.isPenDown)
+        #expect(try !state.canUndo)
+    }
+
+    @Test func discardingKeepsTheSelection() async throws {
+        try await selectAStroke()
+        try await send(MnotePenPhase_Down, 700, 600)
+        controller.giveUpFingerStroke(.systemGesture)
+        try await settle()
+        #expect(try state.hasSelection)
+    }
+
     @Test func textEditingSurvives() async throws {
         _ = document.handle.setPenStyle(style: .typewriter)
         try await click(200, 200)

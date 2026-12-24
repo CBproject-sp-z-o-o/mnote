@@ -24,7 +24,6 @@ public nonisolated protocol CanvasSource: AnyObject, Sendable {
 
 extension CanvasSource {
     public nonisolated func canvasPrepare() {}
-    // The engine cannot yet: `EngineDocument` gets this when the bridge has it.
     public nonisolated func canvasDiscard() -> UInt64? { nil }
 }
 
@@ -37,6 +36,11 @@ nonisolated extension EngineDocument: CanvasSource {
     }
 
     public func canvasSetCamera(_ camera: MnoteCamera) -> UInt64 { setCamera(camera) }
+
+    public func canvasDiscard() -> UInt64? {
+        let sequence = discardCurrentInput()
+        return sequence == 0 ? nil : sequence
+    }
 
     public func canvasTick(targetTime: Double) { tick(targetTime: targetTime) }
 
