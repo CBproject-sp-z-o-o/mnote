@@ -201,6 +201,7 @@
             case "sleep": try await Task.sleep(for: .seconds(Double(args[0]) ?? 1))
             case "report": log("report \(await describe(try session()))")
             case "undo": try session().undo()
+            case "canvases": log("canvases \(CanvasSeam.built)")
             case "prompt":
                 log("prompt \(prompt.map { "\($0.title) \($0.buttons.map(\.title))" } ?? "none")")
             // Press a button of the waiting question.

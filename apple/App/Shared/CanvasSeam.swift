@@ -5,6 +5,10 @@ import SwiftUI
 
 /// The only place which knows what draws the document.
 struct CanvasSeam: View {
+    #if DEBUG
+        /// Canvases built in this process, for scripted tests.
+        static var built = 0
+    #endif
     let session: DocumentSession
     @State private var controller: CanvasController?
 
@@ -29,6 +33,9 @@ struct CanvasSeam: View {
             let controller = try CanvasController(source: engine)
             controller.onShortcut = { [weak engine] key in _ = engine?.handle.shortcut(key: key) }
             session.onFrameReady = { [weak controller] in controller?.frameReady() }
+            #if DEBUG
+                Self.built += 1
+            #endif
             self.controller = controller
             controller.frameReady()
         } catch {

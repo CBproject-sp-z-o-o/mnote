@@ -26,6 +26,8 @@
         UIDocumentBrowserViewControllerDelegate, UIDocumentPickerDelegate
     {
         private var host: UIViewController?
+        /// The session `host` shows.
+        private weak var shown: DocumentSession?
         /// Drafts are offered once per process, not once per window.
         private static var offeredRecovery = false
 
@@ -309,7 +311,10 @@
 
         private func showEditor() {
             guard isViewLoaded, let session = mnoteDocument?.session else { return }
+            // `show` and `documentDidOpen` both ask: one canvas per session.
+            guard host == nil || shown !== session else { return }
             hideEditor()
+            shown = session
             let new = UIHostingController(rootView: IOSEditor(session: session, controller: self))
             addChild(new)
             new.view.translatesAutoresizingMaskIntoConstraints = false

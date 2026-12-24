@@ -64,7 +64,7 @@ run() {
     launch "$@"
     wait_for '^@ END$' 180
     kill_app
-    grep -E '^@ (report|hash|drafts|verify|error|windows|failed|prompt|strokes|all|second|name|versions)' "$out" | sed 's/^/  /'
+    grep -E '^@ (report|hash|drafts|verify|error|windows|failed|prompt|strokes|all|second|name|versions|canvases)' "$out" | sed 's/^/  /'
 }
 
 check() { # check "<description>" <command...>
@@ -554,6 +554,15 @@ test_third() {
     done
 }
 
+# One canvas per opened engine.
+test_canvases() {
+    two_files
+    run "open g/a.rnote; sleep 3; canvases; revert; sleep 3; canvases; open g/b.rnote; sleep 3; canvases"
+    check "opening builds one canvas" is canvases 1 'canvases 1$'
+    check "a revert one more" is canvases 2 'canvases 2$'
+    check "another document one more" is canvases 3 'canvases 3$'
+}
+
 test_tabs() {
     [ "$mode" = mac ] || return 0
     fresh
@@ -562,7 +571,7 @@ test_tabs() {
 }
 
 run "clearDrafts; clearAutosave" >/dev/null
-for t in ${ONLY:-save_reopen defaults recovery older_file errors external coordinated closing drafts quit document_commands two_windows crash disk_full xopp safety third tabs kills}; do
+for t in ${ONLY:-save_reopen defaults recovery older_file errors external coordinated closing drafts quit document_commands two_windows crash disk_full xopp safety third canvases tabs kills}; do
     echo "== $t ($mode)"
     "test_$t"
 done
