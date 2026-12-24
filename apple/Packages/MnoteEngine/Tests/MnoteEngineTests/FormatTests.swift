@@ -138,7 +138,13 @@ private func render(_ family: String) async throws -> (screen: [UInt8], export: 
     _ = try await EngineDocument.open(data: saved.data)
 }
 
-@Test(.timeLimit(.minutes(2))) func bundledFontsRenderAsExported() async throws {
+@Test(.timeLimit(.minutes(2))) func bundledFontsRenderAsExported() async {
+    // A process of its own: the engine keeps the list of fonts it first saw, so they must be there
+    // before any document of any other test.
+    await #expect(processExitsWith: .success) { try await checkBundledFonts() }
+}
+
+private func checkBundledFonts() async throws {
     // The app registers the same files at launch.
     let folder = URL(filePath: #filePath).appending(path: "../../../../../Resources/Fonts")
         .standardized
@@ -146,7 +152,7 @@ private func render(_ family: String) async throws -> (screen: [UInt8], export: 
         at: folder, includingPropertiesForKeys: nil
     ).filter { $0.pathExtension == "ttf" }
     #expect(files.count == 4)
-    CTFontManagerRegisterFontURLs(files as CFArray, .process, true, nil)
+    for file in files { CTFontManagerRegisterFontsForURL(file as CFURL, .process, nil) }
     let fallback = try await render("No Such Font Anywhere")
     for file in files {
         let descriptors = CTFontManagerCreateFontDescriptorsFromURL(file as CFURL) as? [CTFontDescriptor]

@@ -5,6 +5,8 @@ import Foundation
 nonisolated enum Fonts {
     static func register() {
         let urls = Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? []
-        CTFontManagerRegisterFontURLs(urls as CFArray, .process, true, nil)
+        // One at a time: registering a list is asynchronous, and a document opened right after
+        // would be laid out in another font.
+        for url in urls { CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil) }
     }
 }
