@@ -88,7 +88,11 @@ public final class DocumentSession {
         attach(engine)
     }
 
+    /// The newest revision in the draft file: a slower, older write must not replace it.
+    @ObservationIgnored private var newest = Box<UInt64>(0)
+
     private func attach(_ engine: any DocumentEngine) {
+        newest = Box(0)
         self.engine = engine
         state = try? engine.currentState()
         let base = state?.contentRevision ?? 0
@@ -286,9 +290,11 @@ public final class DocumentSession {
         let engine = engine
         let drafts = drafts
         let info = draftInfo
+        let newest = newest
         let task = Task {
             do {
-                let revision = try await Self.writeDraft(engine: engine, info: info, to: drafts)
+                let revision = try await Self.writeDraft(
+                    engine: engine, info: info, to: drafts, newest: newest)
                 // A save or discard may have finished meanwhile.
                 if revision <= self.savedRevision, !self.isDirty, self.keptRevision == nil {
                     drafts.remove(info.id)
@@ -316,7 +322,8 @@ public final class DocumentSession {
         await settle()
         await draftWrite?.value
         guard needsDraft else { return }
-        draftRevision = try await Self.writeDraft(engine: engine, info: draftInfo, to: drafts)
+        draftRevision = try await Self.writeDraft(
+            engine: engine, info: draftInfo, to: drafts, newest: newest)
     }
 
     /// The document is closed: its draft, if any, is free to be recovered.
@@ -339,16 +346,21 @@ public final class DocumentSession {
         guard needsDraft else { return }
         let drafts = drafts
         let info = draftInfo
+        let newest = newest
         draftRevision = try blocking {
-            try await Self.writeDraft(engine: engine, info: info, to: drafts)
+            try await Self.writeDraft(engine: engine, info: info, to: drafts, newest: newest)
         }
     }
 
     private nonisolated static func writeDraft(
-        engine: any DocumentEngine, info: Draft.Info, to drafts: DraftStore
+        engine: any DocumentEngine, info: Draft.Info, to drafts: DraftStore, newest: Box<UInt64>
     ) async throws -> UInt64 {
         let result = try await engine.saveBytes(fileName: info.name)
-        try drafts.write(Draft(info: info, data: result.data))
+        try newest.withLock { written in
+            guard result.contentRevision >= written else { return }
+            try drafts.write(Draft(info: info, data: result.data))
+            written = result.contentRevision
+        }
         return result.contentRevision
     }
 

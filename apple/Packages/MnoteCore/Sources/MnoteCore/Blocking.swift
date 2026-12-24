@@ -28,6 +28,11 @@ public final class Box<Value: Sendable>: Sendable {
         storage = Mutex(value)
     }
 
+    /// Read and change in one step.
+    public func withLock<R>(_ body: (inout sending Value) throws -> sending R) rethrows -> R {
+        try storage.withLock(body)
+    }
+
     public var value: Value {
         get { storage.withLock { $0 } }
         set { storage.withLock { $0 = newValue } }

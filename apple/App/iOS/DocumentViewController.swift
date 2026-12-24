@@ -71,7 +71,7 @@
                 self, selector: #selector(saveDrafts),
                 name: UIApplication.willResignActiveNotification, object: nil)
             NotificationCenter.default.addObserver(
-                self, selector: #selector(saveDrafts),
+                self, selector: #selector(saveDraftsNow),
                 name: UIApplication.didEnterBackgroundNotification, object: nil)
             NotificationCenter.default.addObserver(
                 self, selector: #selector(saveDraftsNow),
@@ -123,7 +123,7 @@
             Task { await document.checkExternalChange() }
         }
 
-        /// Resign-active and background: the draft is written while the system lets us run.
+        /// Resign-active: the app is still visible, so without blocking.
         @objc private func saveDrafts() {
             guard let session = mnoteDocument?.session else { return }
             let task = UIApplication.shared.beginBackgroundTask()
@@ -135,7 +135,8 @@
             }
         }
 
-        /// Synchronous: the process is gone right after.
+        /// Background and termination: nobody sees a pause, and the process may be gone right
+        /// after.
         @objc private func saveDraftsNow() {
             do { try mnoteDocument?.session?.flushDraft() } catch {
                 mnoteDocument?.session?.errorMessage = error.localizedDescription
@@ -454,9 +455,10 @@
                 URL?, UIDocumentBrowserViewController.ImportMode
             ) -> Void
         ) {
-            // The browser numbers the names which are taken.
+            // The browser refuses to import over a file of the same name, so take a free one.
+            let name = URL.free(in: .documentsDirectory, named: "Untitled").lastPathComponent
             let folder = URL.temporaryDirectory.appending(path: "new-\(UUID().uuidString)")
-            let url = folder.appending(path: "Untitled.rnote")
+            let url = folder.appending(path: name)
             Task {
                 do {
                     try FileManager.default.createDirectory(

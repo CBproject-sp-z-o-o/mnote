@@ -31,11 +31,17 @@ final class LaunchTests: XCTestCase {
         create.tap()
         XCTAssertTrue(app.buttons["Test Stroke"].waitForExistence(timeout: 30))
         // Not "Untitled" and an identifier.
-        let title = NSPredicate(format: "label MATCHES %@", "Untitled( [0-9]+)?")
-        XCTAssertTrue(
-            app.descendants(matching: .any).matching(title).firstMatch
-                .waitForExistence(timeout: 10))
+        let title = NSPredicate(format: "identifier MATCHES %@", "Untitled( [0-9]+)?")
+        XCTAssertTrue(app.navigationBars.matching(title).firstMatch.waitForExistence(timeout: 10))
         attach(app, "new document")
+
+        // And again, with that name taken.
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "-mnoteReset" }
+        app.launch()
+        XCTAssertTrue(create.waitForExistence(timeout: 20))
+        create.tap()
+        XCTAssertTrue(app.buttons["Test Stroke"].waitForExistence(timeout: 30))
     }
 
     @MainActor

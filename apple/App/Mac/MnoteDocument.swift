@@ -522,9 +522,10 @@
             super.close()
         }
 
+        // Not `super`: its copy counts as saved, would close without a question, and AppKit
+        // reopens it beside our drafts.
         override func duplicate() throws -> NSDocument {
-            guard let session, session.writeGuard.blocked else { return try super.duplicate() }
-            // AppKit would autosave into the file first.
+            guard let session else { throw CocoaError(.fileWriteUnknown) }
             try session.flushDraft()
             let engine = engineBox.value!
             let data = try blocking { try await engine.saveBytes(fileName: "copy.rnote") }.data
@@ -536,6 +537,7 @@
             copy.makeWindowControllers()
             copy.showWindows()
             copySession.markRecovered()
+            Task { await copySession.writeDraft(force: true) }
             return copy
         }
 

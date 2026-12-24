@@ -390,6 +390,11 @@ test_document_commands() {
     two_files
     run "open g/a.rnote; draw 1; duplicate; sleep 2; all"
     check "duplicate has the strokes" [ "$(grep -c '^@ all strokes=2 ' "$out")" -eq 2 ]
+    run "windows; drafts"
+    check "duplicate is not reopened by AppKit" is windows 1 'documents=0'
+    two_files
+    run "open g/a.rnote; draw 1; duplicate; sleep 1; close; prompt; click Delete"
+    check "closing a duplicate asks" is prompt 1 'Do you want to keep' 
     two_files
     run "open g/a.rnote; draw 2; revert; sleep 2; report; strokes g/a.rnote; drafts"
     check "revert goes back to the file" is report 1 'strokes=1 .*dirty=false'
