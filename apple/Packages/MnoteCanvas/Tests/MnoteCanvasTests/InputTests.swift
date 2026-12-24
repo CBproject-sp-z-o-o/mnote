@@ -99,7 +99,7 @@ private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compact
         source.state.withLock { $0.acceptance = [3, 0, 1] }
         let controller = try CanvasController(source: source)
         let recording = PenRecording.synthetic(strokes: 2, samplesPerStroke: 20, rate: 2000)
-        await EventReplayer.replay(recording, into: controller, interval: 0.002)
+        await EventReplayer.replay(recording, into: controller)
         // What was refused goes out with the next flush.
         _ = controller.render(into: { nil }, targetTime: 0)
         let got = source.state.withLock { $0.samples }
@@ -119,5 +119,17 @@ private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compact
         queue.cancel(time: 3)
         #expect(queue.pending.map(\.phase) == [PenPhase.hover.rawValue, PenPhase.cancel.rawValue])
         #expect(!queue.isDown)
+    }
+}
+
+@Suite struct ReplayTests {
+    /// Samples arrive one by one at their own time, as events do, not in batches.
+    @Test func replayKeepsEventTimes() async throws {
+        let source = FakeSource()
+        let controller = try CanvasController(source: source)
+        await EventReplayer.replay(.synthetic(strokes: 2), into: controller)
+        let lags = source.state.withLock { $0.lags }.sorted()
+        #expect(lags.count == 240)
+        #expect(lags[lags.count / 2] < 0.003, "median lag \(lags[lags.count / 2])")
     }
 }

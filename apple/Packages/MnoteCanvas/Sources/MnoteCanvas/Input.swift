@@ -156,22 +156,20 @@ public nonisolated struct PenRecording: Codable, Sendable {
 
 /// Replays a recording through the same entry point as real events, at its original pace.
 public enum EventReplayer {
-    /// `interval` groups the samples of one display refresh, as the system delivers them.
-    public static func replay(
-        _ recording: PenRecording, into controller: CanvasController, interval: Double = 1.0 / 120
-    ) async {
-        let start = CanvasClock.now()
-        let samples = recording.samples(startingAt: start)
+    /// Each sample is delivered at its own time, as an event would be.
+    public static func replay(_ recording: PenRecording, into controller: CanvasController) async {
+        let samples = recording.samples(startingAt: CanvasClock.now())
         var i = 0
         while i < samples.count, !Task.isCancelled {
-            let now = CanvasClock.now()
+            let wait = samples[i].time_s - CanvasClock.now()
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait), tolerance: .zero) }
             var batch: [MnotePenSample] = []
+            let now = CanvasClock.now()
             while i < samples.count, samples[i].time_s <= now {
                 batch.append(samples[i])
                 i += 1
             }
             if !batch.isEmpty { controller.input(batch) }
-            try? await Task.sleep(for: .seconds(interval))
         }
     }
 }

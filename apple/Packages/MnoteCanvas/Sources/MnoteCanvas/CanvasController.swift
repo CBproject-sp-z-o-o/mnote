@@ -277,6 +277,8 @@ public final class CanvasController {
         stepInertia(now: start)
         lastRender = start
 
+        // The drawable first: that can block, and the newest engine frame is wanted after it.
+        let drawable = target()
         takeFrame()
         // While drawing, the engine answers within a millisecond or so: waiting saves a whole frame.
         if queue.isDown, let newest = unshown.last?.sequence {
@@ -288,7 +290,7 @@ public final class CanvasController {
         }
         if animating { source.canvasTick(targetTime: targetTime) }
 
-        guard let texture = target() else { return RenderResult(needsMore: true, sampleTimes: []) }
+        guard let texture = drawable else { return RenderResult(needsMore: true, sampleTimes: []) }
         let built = CanvasClock.now()
         let commandBuffer = renderer.encode(camera: camera, target: texture)
 

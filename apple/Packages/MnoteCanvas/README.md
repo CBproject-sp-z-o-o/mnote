@@ -12,8 +12,10 @@ The app has to:
 Limits:
 
 - A pushed sample cannot be amended, so late Pencil pressure corrections are only counted.
-- The overlay (selection, tool previews) is rasterized on the CPU. A select-all of 10 000 strokes costs
-  about 70 ms per rasterization, so it is redrawn only when the view rests.
+- The overlay (selection, tool previews) is drawn on the GPU (`OverlayRenderer`); items of one colour do
+  not darken where they overlap, unlike drawing them one by one. Each new engine frame is hashed to reuse
+  geometry: with 10 000 selected strokes about 1 ms (p95 4 ms while zooming changes items), and about
+  9 ms of GPU time.
 
 Demo: `cd Demo && xcodegen`, launch arguments in `Sources/DemoApp.swift`. Tests: `swift test` (the pixel
 tests need `tools/imgdiff` built into `build/imgdiff-target`, see `PixelTests.swift`).
