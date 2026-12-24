@@ -44,13 +44,12 @@ impl Default for Brush {
 }
 
 impl Brush {
-    /// Stop drawing and give up the stroke in progress.
-    pub(crate) fn take_stroke(&mut self) -> Option<StrokeKey> {
-        match std::mem::replace(&mut self.state, BrushState::Idle) {
+    pub(crate) fn stroke_in_progress(&self) -> Option<StrokeKey> {
+        match &self.state {
             BrushState::Idle => None,
             BrushState::Drawing {
                 current_stroke_key, ..
-            } => Some(current_stroke_key),
+            } => Some(*current_stroke_key),
         }
     }
 }

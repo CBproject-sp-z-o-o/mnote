@@ -47,11 +47,13 @@ fn generate_roughr_options(options: &RoughOptions) -> roughr::core::Options {
 impl Composer<RoughOptions> for Line {
     fn composed_bounds(&self, options: &RoughOptions) -> p2d::bounding_volume::Aabb {
         self.bounds()
-            .loosened(options.stroke_width * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
+            .loosened(options.stroke_width.max(0.0) * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &RoughOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
 
         let drawable = rough_piet::KurboGenerator::new(generate_roughr_options(options)).line(
             self.start[0],
@@ -62,18 +64,20 @@ impl Composer<RoughOptions> for Line {
 
         drawable.draw(cx);
 
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<RoughOptions> for Arrow {
     fn composed_bounds(&self, options: &RoughOptions) -> p2d::bounding_volume::Aabb {
         self.internal_compute_bounds(Some(options.stroke_width))
-            .loosened(options.stroke_width * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
+            .loosened(options.stroke_width.max(0.0) * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &RoughOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
 
         let arrow_stem = rough_piet::KurboGenerator::new(generate_roughr_options(options)).line(
             self.start[0],
@@ -105,18 +109,20 @@ impl Composer<RoughOptions> for Arrow {
         arrow_stem.draw(cx);
         tip.draw(cx);
 
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<RoughOptions> for Rectangle {
     fn composed_bounds(&self, options: &RoughOptions) -> p2d::bounding_volume::Aabb {
         self.bounds()
-            .loosened(options.stroke_width * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
+            .loosened(options.stroke_width.max(0.0) * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &RoughOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
 
         let top_left = -self.cuboid.half_extents;
         let size = self.cuboid.half_extents * 2.0;
@@ -131,18 +137,20 @@ impl Composer<RoughOptions> for Rectangle {
         cx.transform(self.affine.to_kurbo());
         drawable.draw(cx);
 
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<RoughOptions> for Ellipse {
     fn composed_bounds(&self, options: &RoughOptions) -> p2d::bounding_volume::Aabb {
         self.bounds()
-            .loosened(options.stroke_width * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
+            .loosened(options.stroke_width.max(0.0) * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &RoughOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
 
         let size = self.radii * 2.0;
 
@@ -152,18 +160,20 @@ impl Composer<RoughOptions> for Ellipse {
         cx.transform(self.affine.to_kurbo());
         drawable.draw(cx);
 
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<RoughOptions> for QuadraticBezier {
     fn composed_bounds(&self, options: &RoughOptions) -> p2d::bounding_volume::Aabb {
         self.bounds()
-            .loosened(options.stroke_width * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
+            .loosened(options.stroke_width.max(0.0) * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &RoughOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
 
         let drawable = rough_piet::KurboGenerator::new(generate_roughr_options(options))
             .bezier_quadratic(
@@ -174,18 +184,20 @@ impl Composer<RoughOptions> for QuadraticBezier {
 
         drawable.draw(cx);
 
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<RoughOptions> for CubicBezier {
     fn composed_bounds(&self, options: &RoughOptions) -> p2d::bounding_volume::Aabb {
         self.bounds()
-            .loosened(options.stroke_width * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
+            .loosened(options.stroke_width.max(0.0) * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &RoughOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
 
         let drawable = rough_piet::KurboGenerator::new(generate_roughr_options(options))
             .bezier_cubic(
@@ -197,14 +209,14 @@ impl Composer<RoughOptions> for CubicBezier {
 
         drawable.draw(cx);
 
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<RoughOptions> for Polyline {
     fn composed_bounds(&self, options: &RoughOptions) -> Aabb {
         self.bounds()
-            .loosened(options.stroke_width * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
+            .loosened(options.stroke_width.max(0.0) * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &RoughOptions) {
@@ -229,7 +241,7 @@ impl Composer<RoughOptions> for Polyline {
 impl Composer<RoughOptions> for Polygon {
     fn composed_bounds(&self, options: &RoughOptions) -> Aabb {
         self.bounds()
-            .loosened(options.stroke_width * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
+            .loosened(options.stroke_width.max(0.0) * 0.5 + RoughOptions::ROUGH_BOUNDS_MARGIN)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &RoughOptions) {

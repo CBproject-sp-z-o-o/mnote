@@ -119,7 +119,7 @@ impl ShapeStroke {
         self.shape
             .hitboxes()
             .into_iter()
-            .map(|hitbox| hitbox.loosened(width * 0.5))
+            .map(|hitbox| hitbox.loosened(width.max(0.0) * 0.5))
             .collect()
     }
 }
