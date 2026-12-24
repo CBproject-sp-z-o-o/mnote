@@ -1,7 +1,8 @@
 import MnoteEngine
-@testable import MnoteCanvas
+import MnoteCanvas
 
 /// Where to grab the selection, in surface points: from the handles the engine draws.
+/// Used by the tests and the demo.
 struct SelectionHandles {
     var bottomRight, rotate, inside: SIMD2<Double>
 

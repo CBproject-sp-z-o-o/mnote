@@ -62,6 +62,9 @@ public final class CanvasController {
     private var queue = PenQueue()
     private var frameSequence: UInt64 = 0
     private var appliedCommand: UInt64 = 0
+    /// The last frame had a selection highlight: the pen moves the selection.
+    private var hasSelection = false
+    private var isDraggingSelection: Bool { hasSelection && queue.isDown }
     private var animating = false
     /// Points per second.
     private var inertia: SIMD2<Double>?
@@ -119,19 +122,30 @@ public final class CanvasController {
         if recording != nil { recording!.0.record(samples, start: recording!.start) }
         if samples.contains(where: { $0.phase == MnotePenPhase_Down.rawValue }) { inertia = nil }
         queue.append(samples)
-        flushInput()
-        if let last = samples.last, last.phase <= MnotePenPhase_Up.rawValue {
-            unshown.append((lastPushed, last.time_s))
-            if unshown.count > 64 { unshown.removeFirst() }
+        // Moving thousands of strokes takes the engine longer than the time between two samples, and
+        // only the newest position counts: send it when the last one was applied, or with the frame.
+        if isDraggingSelection && lastPushed > appliedCommand {
+            queue.coalesceMoves()
+        } else {
+            flushInput()
         }
         requestRender()
     }
 
     private func flushInput() {
+        var newest: MnotePenSample?
         queue.flush { batch in
             let result = source.canvasPush(batch)
-            if result.accepted > 0 { lastPushed = result.sequence }
+            if result.accepted > 0 {
+                lastPushed = result.sequence
+                newest = batch[min(result.accepted, batch.count) - 1]
+            }
             return result.accepted
+        }
+        // Hovering is not timed.
+        if let newest, newest.phase <= MnotePenPhase_Up.rawValue {
+            unshown.append((lastPushed, newest.time_s))
+            if unshown.count > 64 { unshown.removeFirst() }
         }
     }
 
@@ -243,6 +257,7 @@ public final class CanvasController {
 
     private func adopt(_ view: MnoteFrameView) {
         frameSequence = view.seq
+        hasSelection = view.group_count > 0
         appliedCommand = view.applied_command
         animating = view.animating
         limits = ScrollLimits(view: view)
@@ -286,7 +301,8 @@ public final class CanvasController {
         takeFrame()
         // While drawing, the engine answers within a millisecond or so: waiting saves a whole frame.
         if queue.isDown, let newest = unshown.last?.sequence {
-            let deadline = start + 0.002
+            // A dragged selection is what the user looks at, give the engine longer for it.
+            let deadline = start + (hasSelection ? 0.006 : 0.002)
             while appliedCommand < newest, CanvasClock.now() < deadline {
                 usleep(150)
                 takeFrame()

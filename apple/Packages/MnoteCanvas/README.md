@@ -13,9 +13,11 @@ Limits:
 
 - A pushed sample cannot be amended, so late Pencil pressure corrections are only counted.
 - The overlay (selection, tool previews) is drawn on the GPU (`OverlayRenderer`); items of one colour do
-  not darken where they overlap, unlike drawing them one by one. Each new engine frame is hashed to reuse
-  geometry: with 10 000 selected strokes about 1 ms (p95 4 ms while zooming changes items), and about
-  9 ms of GPU time.
+  not darken where they overlap, unlike drawing them one by one. The selection highlight arrives as a
+  group (`CanvasController` turns that on): built once for its id, then only transformed. A zoom gives
+  it a new id. With 10 000 selected strokes it takes about 3 ms of GPU time (p95 6 ms).
+- While a selection is dragged, moves are coalesced until the engine applied the last one: it needs about
+  4 ms for each with 10 000 strokes, longer than the time between two samples of a 240 Hz pen.
 
 Demo: `cd Demo && xcodegen`, launch arguments in `Sources/DemoApp.swift`. Tests: `swift test` (the pixel
 tests need `tools/imgdiff` built into `build/imgdiff-target`, see `PixelTests.swift`).

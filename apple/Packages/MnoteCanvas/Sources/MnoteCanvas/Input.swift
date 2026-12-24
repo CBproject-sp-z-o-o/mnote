@@ -50,6 +50,15 @@ public nonisolated struct PenQueue {
         append([sample.with(phase: MnotePenPhase_Cancel)])
     }
 
+    /// Keep only the newest of the moves at the end.
+    public mutating func coalesceMoves() {
+        while pending.count > 1, pending[pending.count - 1].phase == MnotePenPhase_Move.rawValue,
+            pending[pending.count - 2].phase == MnotePenPhase_Move.rawValue
+        {
+            pending.remove(at: pending.count - 2)
+        }
+    }
+
     /// Hand over as much as `push` takes. It returns how many samples it accepted, oldest first.
     /// Returns whether everything was taken.
     @discardableResult

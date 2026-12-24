@@ -133,3 +133,30 @@ private func phases(_ samples: [MnotePenSample]) -> [MnotePenPhase] { samples.co
         #expect(lags[lags.count / 2] < 0.003, "median lag \(lags[lags.count / 2])")
     }
 }
+
+@Suite struct SelectionDragTests {
+    private func sample(_ phase: MnotePenPhase, _ x: Double) -> MnotePenSample {
+        MnotePenSample(time: CanvasClock.now(), x: x, y: 0, phase: phase, tool: MnoteTool_Mouse)
+    }
+
+    /// While a selection (a highlight group) is dragged, an engine which has not caught up only gets the
+    /// newest position. Strokes get every sample.
+    @Test(arguments: [true, false])
+    func movesAreCoalescedOnlyWhileDraggingASelection(selected: Bool) throws {
+        let source = FakeSource()
+        let controller = try CanvasController(source: source)
+        var view = MnoteFrameView()
+        view.seq = 1
+        view.group_count = selected ? 1 : 0
+        source.state.withLock { $0.frame = FakeFrame(view) }
+        _ = controller.render(into: { nil }, targetTime: 0)
+
+        controller.input([sample(MnotePenPhase_Down, 0)])
+        for x in 1...3 { controller.input([sample(MnotePenPhase_Move, Double(x))]) }
+        #expect(source.state.withLock { $0.samples.map(\.x) } == (selected ? [0] : [0, 1, 2, 3]))
+        _ = controller.render(into: { nil }, targetTime: 0)
+        #expect(source.state.withLock { $0.samples.map(\.x) } == (selected ? [0, 3] : [0, 1, 2, 3]))
+        controller.input([sample(MnotePenPhase_Up, 4)])
+        #expect(source.state.withLock { $0.samples.map(\.phase).last } == MnotePenPhase_Up.rawValue)
+    }
+}
