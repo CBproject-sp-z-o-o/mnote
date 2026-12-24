@@ -167,12 +167,11 @@ Measured peak footprint (Mac, text pages), loading only / open and scroll throug
 
 | document | decompressed | load | scroll | save |
 |---|---|---|---|---|
-| 100 bitmap A4 pages | 0.77 GB | 0.68 GB (was 1.53) | 0.75 GB | 2.3 GB |
-| 200 bitmap A4 pages | 1.54 GB | 1.32 GB (was 3.0) | 1.40 GB | 4.5 GB |
-| 200 vector A4 pages | 0.40 GB | 0.54 GB (was 0.89) | 0.68 GB | 1.35 GB |
+| 100 bitmap A4 pages | 0.77 GB | 0.68 GB (was 1.53) | 0.75 GB | 0.81 GB (was 2.3) |
+| 200 bitmap A4 pages | 1.54 GB | 1.32 GB (was 3.0) | 1.40 GB | 1.49 GB (was 4.5) |
+| 200 vector A4 pages | 0.40 GB | 0.54 GB (was 0.89) | 0.68 GB | 0.70 GB (was 1.35) |
 
-Saving still builds the whole JSON in memory (about three times the document) and is the largest
-peak. A 500 MB budget for 200 pages is not met: all pages are kept in memory.
+A 500 MB budget for 200 pages is not met with either kind of import: all pages are kept in memory.
 
 ## Untrusted files
 
