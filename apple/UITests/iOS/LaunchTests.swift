@@ -60,6 +60,16 @@ final class LaunchTests: XCTestCase {
         expect(status, contains: "strokes=1 ")
         attach(app, "drawn")
 
+        // Back closes the document and shows the launch view; opening it again has the stroke.
+        app.navigationBars.buttons["BackButton"].tap()
+        XCTAssertTrue(app.buttons["Create Document"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["Test Stroke"].exists)
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "-mnoteReset" }
+        app.launch()
+        XCTAssertTrue(status.waitForExistence(timeout: 30))
+        expect(status, contains: "strokes=1 ")
+
         // Leaving the app and killing it keeps the stroke.
         XCUIDevice.shared.press(.home)
         app.terminate()
@@ -96,8 +106,11 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(unsecured.waitForExistence(timeout: 20), app.debugDescription)
         attach(app, "refused")
         unsecured.buttons["Keep Open"].firstMatch.tap()
-        sleep(1)
+        sleep(2)
         attach(app, "kept open")
+        // Still on screen, not behind the launch view.
+        XCTAssertTrue(app.buttons["Test Stroke"].isHittable)
+        XCTAssertFalse(app.buttons["Create Document"].isHittable)
         expect(status, contains: "strokes=5 ")
     }
 

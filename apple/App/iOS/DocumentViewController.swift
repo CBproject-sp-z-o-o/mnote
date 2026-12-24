@@ -331,6 +331,11 @@
 
         override func navigationItemDidUpdate() {
             super.navigationItemDidUpdate()
+            // Back must not leave a document which cannot be closed: the system's own goes to the
+            // launch view whatever the close says.
+            navigationItem.backAction = UIAction { [weak self] _ in
+                Task { await self?.closeCurrent() }
+            }
             let previous = navigationItem.titleMenuProvider
             let identifier = UIMenu.Identifier("org.cbproject.mnote.document")
             navigationItem.titleMenuProvider = { [weak self] suggested in

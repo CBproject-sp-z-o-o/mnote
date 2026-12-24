@@ -69,6 +69,8 @@
                 throw CocoaError(.fileWriteUnknown)
             }
             document.session?.discard()
+            // Nothing of the old document is written any more.
+            document.session?.holdWrites(true)
             // The document has the new name now; opened afresh, as by a person.
             await controller.closeCurrent()
             try await controller.show(url)
