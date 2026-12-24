@@ -95,10 +95,10 @@ impl RnoteFile {
 /// Files of the current version are read straight into the engine types, the strokes in parallel.
 /// Everything else goes through JSON values, where older versions are converted.
 pub(crate) fn load_engine_snapshot(bytes: &[u8]) -> anyhow::Result<EngineSnapshot> {
-    let json = decompress_from_gzip(bytes).context("decompressing bytes failed.")?;
-    if let Some(snapshot) = current::parse(&json) {
+    if let Some(snapshot) = current::parse(bytes) {
         return Ok(snapshot);
     }
+    let json = decompress_from_gzip(bytes).context("decompressing bytes failed.")?;
     let rnote_file = load_from_json(&json).context("loading RnoteFile from bytes failed.")?;
     Ok(ijson::from_value(&rnote_file.engine_snapshot)?)
 }
