@@ -56,6 +56,14 @@ targets:
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
         TEST_TARGET_NAME: CanvasDemoiOS
 schemes:
+  CanvasDemoMac:
+    build:
+      targets:
+        CanvasDemoMac: all
+  CanvasDemoiOS:
+    build:
+      targets:
+        CanvasDemoiOS: all
   CanvasDemoGestures:
     build:
       targets:
