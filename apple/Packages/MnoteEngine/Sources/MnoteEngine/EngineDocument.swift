@@ -83,6 +83,14 @@ public final class EngineDocument: Sendable {
         mnote_pen_push(id, samples.baseAddress, samples.count)
     }
 
+    /// Throw away the pen input since the last pen down, such as a palm's stroke once the Pencil
+    /// arrives. Samples pushed before belong to it, samples pushed after do not. No undo step is
+    /// added. Returns the command number, 0 if the document takes none.
+    @discardableResult
+    public func discardCurrentInput() -> UInt64 {
+        mnote_pen_discard(id)
+    }
+
     @discardableResult
     public func push(_ samples: [MnotePenSample]) -> UInt64 {
         samples.withUnsafeBufferPointer { push($0) }

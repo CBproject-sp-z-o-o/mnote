@@ -905,6 +905,14 @@ impl Session {
         self.check_view();
     }
 
+    pub(crate) fn discard_input(&mut self) {
+        let mut flags = self.engine.discard_current_input();
+        // The part of the stroke which was already there may have been saved by now.
+        flags.store_modified |= flags.redraw;
+        self.apply(flags);
+        self.check_view();
+    }
+
     fn ui_state_now(&self) -> UiState {
         let engine = &self.engine;
         let mode_state = engine.penholder.pen_mode_state();

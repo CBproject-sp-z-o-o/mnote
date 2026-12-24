@@ -76,6 +76,12 @@ use it yet. Modifier bits: shift 1, ctrl 2 (send Command as ctrl), alt 4.
 Pen buttons and other shortcuts: `handle.shortcut(key:)`. Keys: `handle.key(key:modifiers:)`.
 Committed text: `handle.text(text:)`. Marked (IME) text is not supported yet.
 
+`mnote_pen_discard` (`document.discardCurrentInput()`) removes what the pen has done since its last
+down, for a palm or finger stroke when the Pencil arrives or a second finger lands. Nothing is added
+to the undo history. It is queued with the samples: those pushed before it belong to the discarded
+input, so push none of that touch afterwards, a later move would start a new stroke. Push from one
+thread, so that the order is the one you mean. With no input in progress it does nothing.
+
 ## Camera
 
 The host owns pan and zoom: transform the last frame on the GPU at once, then call
@@ -186,7 +192,7 @@ its own thread (8 MiB stacks).
 | `.xopp` XML depth 100 | no, the format is 4 deep | `open` fails with `.Load` |
 | 10 000 pages | hardly, e.g. one stroke dragged very far away | `pageBounds` lists 10 000; page exports fail with a message instead of leaving pages out. Saving and selection export are not affected |
 | 4096 hitboxes per shape | a shape longer than about 61 000 points | selecting and erasing it get coarser. Not saved, nothing lost |
-| 100 000 dots per textured segment | only a huge, dense textured segment | it is drawn and exported sparser. The stroke is saved unchanged |
+| 3 000 000 dots per textured line | only a file with absurd sizes | it is drawn and exported sparser. The stroke is saved unchanged |
 
 ## Errors
 
