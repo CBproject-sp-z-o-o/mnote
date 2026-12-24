@@ -151,6 +151,7 @@ impl EngineCore {
         Ok(Arc::new(DocumentHandle {
             shared,
             source_version: None,
+            repaired_numbers: 0,
         }))
     }
 
@@ -220,6 +221,7 @@ impl EngineCore {
                 (snapshot, None)
             }
         };
+        let repaired_numbers = snapshot.repaired_numbers as u64;
         let shared = session::spawn(Setup {
             engine: config.engine,
             document: config.document,
@@ -229,6 +231,7 @@ impl EngineCore {
         Ok(Arc::new(DocumentHandle {
             shared,
             source_version,
+            repaired_numbers,
         }))
     }
 }
@@ -243,6 +246,7 @@ impl EngineCore {
 pub struct DocumentHandle {
     shared: Arc<DocShared>,
     source_version: Option<String>,
+    repaired_numbers: u64,
 }
 
 impl Drop for DocumentHandle {
@@ -382,6 +386,12 @@ impl DocumentHandle {
     /// For opened `.rnote` files the version which wrote them, else none.
     pub fn source_format_version(&self) -> Option<String> {
         self.source_version.clone()
+    }
+
+    /// How many numbers of the opened file were unreadable and replaced. Above 0 the user should
+    /// be told to check the document.
+    pub fn repaired_numbers(&self) -> u64 {
+        self.repaired_numbers
     }
 
     /// Have frames describe overlay groups, such as the highlight of a selection, instead of

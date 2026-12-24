@@ -325,6 +325,7 @@ impl Engine {
             stroke_components: Arc::clone(&store_history_entry.stroke_components),
             chrono_components: Arc::clone(&store_history_entry.chrono_components),
             chrono_counter: store_history_entry.chrono_counter,
+            repaired_numbers: 0,
         }
     }
 
@@ -332,6 +333,7 @@ impl Engine {
     pub fn load_snapshot(&mut self, snapshot: EngineSnapshot) -> WidgetFlags {
         self.document = snapshot.document.extract_snapshot_data();
         self.camera = snapshot.camera.extract_snapshot_data();
+        self.camera.sanitise();
         let mut widget_flags = self.store.import_from_snapshot(snapshot)
             | self.doc_resize_autoexpand()
             | self.current_pen_update_state()

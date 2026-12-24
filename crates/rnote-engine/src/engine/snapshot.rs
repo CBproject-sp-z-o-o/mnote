@@ -31,6 +31,9 @@ pub struct EngineSnapshot {
     pub chrono_components: Arc<SecondaryMap<StrokeKey, Arc<ChronoComponent>>>,
     #[serde(rename = "chrono_counter")]
     pub chrono_counter: u32,
+    /// How many numbers of the file were unreadable and had to be replaced.
+    #[serde(skip)]
+    pub repaired_numbers: usize,
 }
 
 impl Default for EngineSnapshot {
@@ -41,6 +44,7 @@ impl Default for EngineSnapshot {
             stroke_components: Arc::new(SlotMap::with_key()),
             chrono_components: Arc::new(SecondaryMap::new()),
             chrono_counter: 0,
+            repaired_numbers: 0,
         }
     }
 }

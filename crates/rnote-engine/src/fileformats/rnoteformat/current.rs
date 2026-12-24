@@ -69,7 +69,7 @@ fn canonical(json: &[u8]) -> Option<Slot> {
     let mut same = Same(json);
     slot.serialize(&mut serde_json::Serializer::with_formatter(
         &mut same,
-        AsThroughValue,
+        AsThroughValue::default(),
     ))
     .ok()?;
     same.0.is_empty().then_some(slot)

@@ -48,13 +48,13 @@ impl Element {
     pub fn new(pos: Vector2, pressure: f64) -> Self {
         Self {
             pos,
-            pressure: pressure.clamp(0.0, 1.0),
+            pressure: clamped_pressure(pressure),
         }
     }
 
     /// Sets the pressure, clamped to the range [0.0 - 1.0].
     pub fn set_pressure_clamped(&mut self, pressure: f64) {
-        self.pressure = pressure.clamp(0.0, 1.0);
+        self.pressure = clamped_pressure(pressure);
     }
 
     /// Indicates if a element is out of valid bounds and should be filtered out.
@@ -67,5 +67,14 @@ impl Element {
     /// Transforms the element position by the given transform.
     pub fn transform_by(&mut self, transform: DAffine2) {
         self.pos = transform.transform_point2(self.pos);
+    }
+}
+
+/// `clamp` lets NaN through.
+fn clamped_pressure(pressure: f64) -> f64 {
+    if pressure.is_nan() {
+        Element::PRESSURE_DEFAULT
+    } else {
+        pressure.clamp(0.0, 1.0)
     }
 }

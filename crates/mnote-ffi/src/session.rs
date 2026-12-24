@@ -624,10 +624,13 @@ fn same(a: f64, b: f64) -> bool {
 
 /// Keep a host's camera within what the engine can work with.
 fn bounded(c: MnoteCamera) -> MnoteCamera {
+    let zoom = c.zoom.clamp(Camera::ZOOM_MIN, Camera::ZOOM_MAX);
+    // In surface coordinates, so that what is drawn there stays within the drawable range.
+    let max_offset = MAX_COORDINATE * zoom - 2.0 * MAX_SURFACE_SIZE;
     MnoteCamera {
-        offset_x: c.offset_x.clamp(-MAX_COORDINATE, MAX_COORDINATE),
-        offset_y: c.offset_y.clamp(-MAX_COORDINATE, MAX_COORDINATE),
-        zoom: c.zoom.clamp(Camera::ZOOM_MIN, Camera::ZOOM_MAX),
+        offset_x: c.offset_x.clamp(-max_offset, max_offset),
+        offset_y: c.offset_y.clamp(-max_offset, max_offset),
+        zoom,
         // Zero or less keeps the engine's.
         scale_factor: c.scale_factor.min(8.0),
         width: c.width.clamp(1.0, MAX_SURFACE_SIZE),
