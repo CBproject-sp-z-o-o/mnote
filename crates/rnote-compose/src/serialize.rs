@@ -80,12 +80,16 @@ pub mod p2d_cuboid_dp3 {
 /// (De)Serialize bytes with base64 encoding
 pub mod sliceu8_base64 {
     use base64::Engine;
-    use serde::Serialize;
+
     use serde::{Deserializer, Serializer};
 
     /// Serialize bytes as base64 encoded
     pub fn serialize<S: Serializer>(v: impl AsRef<[u8]>, s: S) -> Result<S::Ok, S::Error> {
-        String::serialize(&base64::engine::general_purpose::STANDARD.encode(v), s)
+        // Written out as it is encoded, without building the whole string. Images are large.
+        s.collect_str(&base64::display::Base64Display::new(
+            v.as_ref(),
+            &base64::engine::general_purpose::STANDARD,
+        ))
     }
 
     /// Deserialize base64 encoded bytes
