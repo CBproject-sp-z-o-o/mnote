@@ -19,7 +19,7 @@
         }
 
         func scriptNew() async throws {
-            let url = URL.temporaryDirectory.appending(path: "Untitled \(UUID().uuidString).rnote")
+            let url = URL.free(in: .temporaryDirectory, named: "Untitled")
             try await DocumentViewController.createDocument(at: url)
             try await controller.show(url)
         }
@@ -31,32 +31,47 @@
             guard await document.save(to: url, for: .forCreating) else {
                 throw CocoaError(.fileWriteUnknown)
             }
+            document.session?.discard()
             try await controller.show(url)
         }
 
         func scriptSave() async throws {
-            let document = try need()
-            guard await document.save(to: document.fileURL, for: .forOverwriting) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
+            try await controller.performSave()
+            try await Task.sleep(for: .milliseconds(300))
         }
 
-        func scriptClose() async throws {
-            await controller.closeCurrent()
-            controller.hideEditor()
-        }
+        // What the system's back button does.
+        func scriptClose() async throws { await controller.closeCurrent() }
 
         func scriptQuit() { exit(0) }
 
-        func scriptActivate() { controller.mnoteDocument?.checkExternalChange() }
+        func scriptActivate() {
+            guard let document = controller.mnoteDocument else { return }
+            Task { await document.checkExternalChange() }
+        }
 
         var windowSummary: String { "scenes=\(UIApplication.shared.connectedScenes.count)" }
         func scriptNewTab() {}
         // `simctl io screenshot` does it on the simulator.
         func scriptScreenshot() async throws -> Data { throw CocoaError(.featureUnsupported) }
 
-        func scriptChoose(_ choice: SaveChoice, copy: URL?) async throws {
-            try await controller.resolve(choice, copyURL: copy)
+        func scriptCommand(_ name: String) async throws { throw CocoaError(.featureUnsupported) }
+
+        func scriptMove(to url: URL) async throws {
+            let document = try need()
+            let from = document.fileURL
+            // As the Files app renames: coordinated, telling the presenters.
+            await Task.detached {
+                let coordinator = NSFileCoordinator()
+                var error: NSError?
+                coordinator.coordinate(
+                    writingItemAt: from, options: .forMoving, writingItemAt: url,
+                    options: .forReplacing, error: &error
+                ) { source, target in
+                    try? FileManager.default.moveItem(at: source, to: target)
+                    coordinator.item(at: source, didMoveTo: target)
+                }
+            }.value
         }
     }
 #endif

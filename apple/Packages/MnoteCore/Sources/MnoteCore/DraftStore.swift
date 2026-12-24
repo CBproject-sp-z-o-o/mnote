@@ -11,11 +11,14 @@ public struct Draft: Sendable, Equatable, Identifiable {
         public var bookmark: Data?
         public var gate: SaveGate
         public var date: Date
+        /// `contentHash` of the file the content is based on.
+        public var baseHash: String?
 
         public init(
             id: UUID, name: String, filePath: String? = nil, bookmark: Data? = nil,
-            gate: SaveGate = SaveGate(), date: Date = .now
+            gate: SaveGate = SaveGate(), date: Date = .now, baseHash: String? = nil
         ) {
+            self.baseHash = baseHash
             self.id = id
             self.name = name
             self.filePath = filePath
@@ -64,11 +67,55 @@ public struct DraftStore: Sendable {
         return Draft(info: info, data: Data(data.dropFirst(4 + length)))
     }
 
+    /// Held while a document uses the draft, also against other instances of the app; the
+    /// system releases it when the process dies.
+    public func claim(_ id: UUID) -> DraftClaim? {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return DraftClaim(directory.appending(path: "\(id.uuidString).lock"))
+    }
+
+    /// Drafts no running document uses, newest first.
+    public func orphans() -> [Draft] {
+        all().filter { claim($0.id) != nil }
+    }
+
+    /// Files which cannot be read are set aside, and only deleted after 30 days.
+    public func quarantineUnreadable(now: Date = .now) {
+        let unreadable = directory.appending(path: "Unreadable", directoryHint: .isDirectory)
+        for file in files(in: directory) where file.pathExtension == "draft" && read(file) == nil {
+            let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent)
+            // Another instance may be using it.
+            if let id, claim(id) == nil { continue }
+            try? FileManager.default.createDirectory(
+                at: unreadable, withIntermediateDirectories: true)
+            try? FileManager.default.moveItem(
+                at: file, to: unreadable.appending(path: "\(UUID().uuidString).draft"))
+        }
+        for file in files(in: directory) where file.pathExtension == "lock" {
+            let draft = file.deletingPathExtension().appendingPathExtension("draft")
+            guard !FileManager.default.fileExists(atPath: draft.path(percentEncoded: false)),
+                let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                claim(id) != nil
+            else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+        for file in files(in: unreadable) {
+            let date = try? file.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate
+            if let date, now.timeIntervalSince(date) > 30 * 86400 {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    private func files(in directory: URL) -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)) ?? []
+    }
+
     /// Newest first.
     public func all() -> [Draft] {
-        let files = (try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension == "draft" }
+        return files(in: directory).filter { $0.pathExtension == "draft" }
             .compactMap { read($0) }
             .sorted { $0.info.date > $1.info.date }
     }
@@ -76,4 +123,21 @@ public struct DraftStore: Sendable {
     public func remove(_ id: UUID) {
         try? FileManager.default.removeItem(at: url(id))
     }
+}
+
+public final class DraftClaim: Sendable {
+    private let descriptor: Int32
+
+    init?(_ url: URL) {
+        let path = url.path(percentEncoded: false)
+        let fd = open(path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { return nil }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return nil
+        }
+        descriptor = fd
+    }
+
+    deinit { close(descriptor) }
 }

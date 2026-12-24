@@ -5,8 +5,9 @@
     /// Offers the drafts left behind by a crash or kill.
     enum Recovery {
         static func offer() async {
-            let drafts = DraftStore().all()
-            for draft in drafts {
+            let store = DraftStore()
+            store.quarantineUnreadable()
+            for draft in store.orphans() {
                 switch answer(for: draft) {
                 case .recover:
                     do {
@@ -15,7 +16,7 @@
                         NSAlert(error: error).runModal()
                     }
                 case .discard:
-                    DraftStore().remove(draft.id)
+                    store.remove(draft.id)
                 case .later:
                     break
                 }
@@ -25,12 +26,14 @@
         private enum Answer { case recover, discard, later }
 
         private static func answer(for draft: Draft) -> Answer {
-            // For scripted tests: -mnoteRecover yes|no.
-            switch UserDefaults.standard.string(forKey: "mnoteRecover") {
-            case "yes": return .recover
-            case "no": return .later
-            default: break
-            }
+            #if DEBUG
+                // For scripted tests: -mnoteRecover yes|no.
+                switch UserDefaults.standard.string(forKey: "mnoteRecover") {
+                case "yes": return .recover
+                case "no": return .later
+                default: break
+                }
+            #endif
             let alert = NSAlert()
             alert.messageText = "Recover unsaved changes in “\(draft.info.name)”?"
             alert.informativeText =
@@ -46,22 +49,41 @@
             }
         }
 
+        /// Never discards: what cannot go back into its file opens as a copy.
         private static func recover(_ draft: Draft) async throws {
             let controller = NSDocumentController.shared
-            if let url = fileURL(of: draft.info) {
-                let (document, _) = try await controller.openDocument(withContentsOf: url, display: false)
+            let url = fileURL(of: draft.info)
+            var disk: Data?
+            if let url { disk = await fileData(url) }
+            var step = RecoveryStep(draft: draft, disk: disk)
+            if step != .asCopy, let url {
+                let (document, _) = try await controller.openDocument(
+                    withContentsOf: url, display: false)
                 guard let document = document as? MnoteDocument else { return }
-                try document.recover(draft)
-                document.makeWindowControllers()
+                if document.windowControllers.isEmpty { document.makeWindowControllers() }
+                try await document.ready()
                 document.showWindows()
-            } else {
-                let document = MnoteDocument()
-                document.fileType = DocumentTypes.rnote
-                try document.recover(draft)
-                controller.addDocument(document)
-                document.makeWindowControllers()
-                document.showWindows()
+                if step == .redundant {
+                    DraftStore().remove(draft.id)
+                    return
+                }
+                // Another draft of this file went in already.
+                if document.session?.status.isUnchanged == true {
+                    try await document.recover(draft, asCopy: false)
+                    return
+                }
+                step = .asCopy
             }
+            let document = MnoteDocument()
+            document.fileType = DocumentTypes.rnote
+            try await document.recover(draft, asCopy: true)
+            if draft.info.filePath != nil {
+                document.displayName = "\(draft.info.name) (recovered)"
+                document.session?.name = document.displayName
+            }
+            controller.addDocument(document)
+            document.makeWindowControllers()
+            document.showWindows()
         }
 
         private static func fileURL(of info: Draft.Info) -> URL? {

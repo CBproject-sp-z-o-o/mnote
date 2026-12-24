@@ -25,7 +25,7 @@ private let changed = #"{"background":{"color":{"r":0.5},"pattern":"grid"},"layo
         #expect(DefaultsStore(url: url, builtIn: builtIn).documentJSON == builtIn)
     }
 
-    @Test(arguments: ["", "not json", "[1]", #"{"background":3,"layout":"infinite"}"#, "{}"])
+    @Test(arguments: ["", "not json", "[1]", #"{"background":3,"layout":7}"#, "{}"])
     func corruptDataFallsBack(_ content: String) throws {
         let url = try temporaryDirectory().appending(path: "d.json")
         try Data(content.utf8).write(to: url)

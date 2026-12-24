@@ -6,11 +6,19 @@
     import UniformTypeIdentifiers
 
     struct DocumentRoot: UIViewControllerRepresentable {
+        @Binding var opening: URL?
+
         func makeUIViewController(context: Context) -> UINavigationController {
             UINavigationController(rootViewController: DocumentViewController())
         }
 
-        func updateUIViewController(_ controller: UINavigationController, context: Context) {}
+        func updateUIViewController(_ controller: UINavigationController, context: Context) {
+            guard let url = opening,
+                let editor = controller.viewControllers.first as? DocumentViewController
+            else { return }
+            editor.openFromOutside(url)
+            Task { opening = nil }
+        }
     }
 
     /// The launch experience and the editor of one window.
@@ -21,7 +29,32 @@
         /// Drafts are offered once per process, not once per window.
         private static var offeredRecovery = false
 
+        /// Recovery is done, files can be opened.
+        private var started = false
+        private var waiting: URL?
+        private var scoped: URL?
+
         var mnoteDocument: MnoteUIDocument? { document as? MnoteUIDocument }
+
+        /// A file another app or the Files app asks to open, in place.
+        func openFromOutside(_ url: URL) {
+            guard started else {
+                waiting = url
+                return
+            }
+            perform {
+                self.access(url)
+                if url.standardizedFileURL != self.mnoteDocument?.fileURL.standardizedFileURL {
+                    try await self.show(url)
+                }
+            }
+        }
+
+        private func access(_ url: URL) {
+            guard url != scoped, url.startAccessingSecurityScopedResource() else { return }
+            scoped?.stopAccessingSecurityScopedResource()
+            scoped = url
+        }
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -41,7 +74,7 @@
                 self, selector: #selector(saveDrafts),
                 name: UIApplication.didEnterBackgroundNotification, object: nil)
             NotificationCenter.default.addObserver(
-                self, selector: #selector(saveDrafts),
+                self, selector: #selector(saveDraftsNow),
                 name: UIApplication.willTerminateNotification, object: nil)
             NotificationCenter.default.addObserver(
                 self, selector: #selector(becameActive),
@@ -55,9 +88,15 @@
             while view.window == nil {
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            guard !Self.offeredRecovery else { return }
-            Self.offeredRecovery = true
-            await offerRecovery()
+            if !Self.offeredRecovery {
+                Self.offeredRecovery = true
+                await offerRecovery()
+            }
+            started = true
+            if let url = waiting {
+                waiting = nil
+                openFromOutside(url)
+            }
             #if DEBUG
                 if Testing.argument != nil {
                     Testing.run(PhoneScriptHost(controller: self))
@@ -80,14 +119,26 @@
         }
 
         @objc private func becameActive() {
-            mnoteDocument?.checkExternalChange()
+            guard let document = mnoteDocument else { return }
+            Task { await document.checkExternalChange() }
         }
 
+        /// Resign-active and background: the draft is written while the system lets us run.
         @objc private func saveDrafts() {
             guard let session = mnoteDocument?.session else { return }
-            // Synchronous: the process may be suspended or gone right after.
-            do { try session.flushDraft() } catch {
-                session.errorMessage = error.localizedDescription
+            let task = UIApplication.shared.beginBackgroundTask()
+            Task {
+                do { try await session.keepForQuit() } catch {
+                    session.errorMessage = error.localizedDescription
+                }
+                UIApplication.shared.endBackgroundTask(task)
+            }
+        }
+
+        /// Synchronous: the process is gone right after.
+        @objc private func saveDraftsNow() {
+            do { try mnoteDocument?.session?.flushDraft() } catch {
+                mnoteDocument?.session?.errorMessage = error.localizedDescription
             }
         }
 
@@ -113,15 +164,50 @@
                 throw CocoaError(.fileReadCorruptFile)
             }
             if let draft {
-                try new.recover(draft)
-                new.updateChangeCount(.done)
+                try await new.recover(draft)
             } else {
                 try new.makeSession()
+                try await lookForDrafts(of: new)
             }
-            new.onConflict = { [weak self] _ in self?.askAboutConflict() }
+            new.onConflict = { [weak self] in self?.askAboutConflict() }
             document = new
             showEditor()
             return new
+        }
+
+        /// On every open: changes of this file which never reached it come back. Those made from
+        /// another version of it become files of their own.
+        private func lookForDrafts(of document: MnoteUIDocument) async throws {
+            let store = DraftStore()
+            let drafts = store.orphans().filter { fileURL(of: $0.info) == document.fileURL.resolved }
+            guard !drafts.isEmpty else { return }
+            let disk = await fileData(document.fileURL)
+            var copies: [String] = []
+            for draft in drafts {
+                switch RecoveryStep(draft: draft, disk: disk) {
+                case .redundant: store.remove(draft.id)
+                case .intoOriginal where document.session?.status.isUnchanged == true:
+                    try await document.recover(draft)
+                    document.session?.errorMessage = "Changes which were not saved are back."
+                case .intoOriginal, .asCopy:
+                    copies.append(try keepAsFile(draft).deletingPathExtension().lastPathComponent)
+                }
+            }
+            if !copies.isEmpty {
+                document.session?.errorMessage =
+                    "Unsaved changes of another version were kept as "
+                    + copies.joined(separator: ", ") + "."
+            }
+        }
+
+        /// The draft's content as a file in the app's documents. The draft goes once that is
+        /// written.
+        private func keepAsFile(_ draft: Draft) throws -> URL {
+            let url = URL.free(
+                in: .documentsDirectory, named: "\(draft.info.name) (recovered)")
+            try AtomicFile.write(draft.data, to: url)
+            DraftStore().remove(draft.id)
+            return url
         }
 
         override func documentDidOpen() {
@@ -131,9 +217,7 @@
 
         private func showEditor() {
             guard isViewLoaded, let session = mnoteDocument?.session else { return }
-            host?.willMove(toParent: nil)
-            host?.view.removeFromSuperview()
-            host?.removeFromParent()
+            hideEditor()
             let new = UIHostingController(rootView: IOSEditor(session: session, controller: self))
             addChild(new)
             new.view.translatesAutoresizingMaskIntoConstraints = false
@@ -151,11 +235,10 @@
 
         func closeCurrent() async {
             guard let current = mnoteDocument else { return }
-            if current.session?.gate.isLocked == true {
-                await current.session?.writeDraft()
-            }
             _ = await current.close()
+            current.session?.end()
             document = nil
+            hideEditor()
         }
 
         func hideEditor() {
@@ -167,85 +250,87 @@
 
         // MARK: Choices
 
+        private func ask(_ prompt: DocumentPrompt) {
+            #if DEBUG
+                if Testing.argument != nil {
+                    Testing.prompt = prompt
+                    return
+                }
+            #endif
+            let alert = UIAlertController(
+                title: prompt.title, message: prompt.message, preferredStyle: .alert)
+            for button in prompt.buttons {
+                let style: UIAlertAction.Style =
+                    switch button.role {
+                    case .normal: .default
+                    case .cancel: .cancel
+                    case .destructive: .destructive
+                    }
+                alert.addAction(
+                    UIAlertAction(title: button.title, style: style) { _ in button.action() })
+            }
+            top.present(alert, animated: true)
+        }
+
         func askAboutOlderFile() {
             guard let document = mnoteDocument, let session = document.session else { return }
-            let alert = UIAlertController(
-                title: olderTitle(session.gate.origin),
-                message: "Until you choose, changes are kept only as a draft.",
-                preferredStyle: .alert)
-            for option in SaveChoice.options(for: session.gate.origin) {
-                switch option {
-                case .upgradeKeepingBackup:
-                    alert.addAction(
-                        UIAlertAction(title: "Save as 0.15", style: .default) { _ in
-                            self.perform { try await document.resolve(.upgradeKeepingBackup) }
-                        })
-                case .saveCopy:
-                    alert.addAction(
-                        UIAlertAction(title: "Save a Copy", style: .default) { _ in
-                            self.perform {
-                                try await self.resolve(.saveCopy, copyURL: self.copyURL())
-                            }
-                        })
-                // M3: the 0.14 export makes this an option.
-                case .keepOlderFormat: break
+            ask(
+                .olderFile(
+                    session.gate.origin,
+                    upgrade: { self.perform { try await document.upgrade() } },
+                    saveCopy: { self.perform { try await self.saveCopy() } },
+                    discard: { self.perform { try await document.reload() } },
+                    cancel: {}))
+        }
+
+        func askAboutConflict() {
+            guard let document = mnoteDocument else { return }
+            ask(
+                .conflict(
+                    document.localizedName,
+                    keepMine: { self.perform { await document.keepMine() } },
+                    reload: { self.perform { try await document.reload() } },
+                    saveCopy: { self.perform { try await self.saveCopy() } },
+                    cancel: {}))
+        }
+
+        /// The content into a file of its own, which the window then shows.
+        private func saveCopy() async throws {
+            guard let document = mnoteDocument else { return }
+            var url = URL.free(in: .documentsDirectory, named: "\(document.localizedName) copy")
+            #if DEBUG
+                url = Testing.takePanelAnswer() ?? url
+            #endif
+            try await document.writeCopy(to: url)
+            document.session?.discard()
+            try await show(url)
+        }
+
+        /// What Save does in every state.
+        func performSave() async throws {
+            guard let document = mnoteDocument, let session = document.session else { return }
+            await document.checkExternalChange()
+            await session.settle()
+            switch session.status.saveStep(hasFile: true) {
+            case .write, .askWhere:
+                guard await document.save(to: document.fileURL, for: .forOverwriting) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+            case .askConflict: askAboutConflict()
+            case .askOlderFile: askAboutOlderFile()
+            case .nothing:
+                if session.gate.isLocked {
+                    session.errorMessage = "Nothing has changed, so the file stays as it is."
                 }
             }
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-            top.present(alert, animated: true)
-        }
-
-        /// Carry out the choice for an older file. After "Save a Copy" the window shows the copy.
-        func resolve(_ choice: SaveChoice, copyURL: URL?) async throws {
-            guard let document = mnoteDocument else { return }
-            try await document.resolve(choice, copyURL: copyURL)
-            if choice == .saveCopy, let copyURL { try await show(copyURL) }
-        }
-
-        private func olderTitle(_ origin: FileOrigin) -> String {
-            if case .olderRnote(let version) = origin {
-                "This document was made with rnote \(version)"
-            } else {
-                "Save this document as a new .rnote file"
-            }
-        }
-
-        private func askAboutConflict() {
-            guard let document = mnoteDocument else { return }
-            let alert = UIAlertController(
-                title: "The document was changed by another application",
-                message: "You also have unsaved changes.", preferredStyle: .alert)
-            alert.addAction(
-                UIAlertAction(title: "Keep Mine", style: .default) { _ in document.keepMine() })
-            alert.addAction(
-                UIAlertAction(title: "Reload", style: .destructive) { _ in
-                    self.perform { await document.reload() }
-                })
-            alert.addAction(
-                UIAlertAction(title: "Save a Copy", style: .default) { _ in
-                    self.perform {
-                        try await document.resolve(.saveCopy, copyURL: self.copyURL())
-                        await document.keptAsCopy()
-                    }
-                })
-            top.present(alert, animated: true)
-        }
-
-        /// A free name in the app's own documents.
-        private func copyURL() -> URL {
-            let base = mnoteDocument?.localizedName ?? "Note"
-            var url = URL.documentsDirectory.appending(path: "\(base) copy.rnote")
-            var n = 2
-            while FileManager.default.fileExists(atPath: url.path) {
-                url = URL.documentsDirectory.appending(path: "\(base) copy \(n).rnote")
-                n += 1
-            }
-            return url
         }
 
         private func perform(_ body: @escaping () async throws -> Void) {
             Task {
                 do { try await body() } catch {
+                    #if DEBUG
+                        Testing.lastError = error.localizedDescription
+                    #endif
                     mnoteDocument?.session?.errorMessage = error.localizedDescription
                 }
             }
@@ -253,16 +338,34 @@
 
         // MARK: Recovery
 
+        /// Never discards unless told to. The window shows the first recovered document; further
+        /// ones are kept as files.
         private func offerRecovery() async {
-            for draft in DraftStore().all() {
+            let store = DraftStore()
+            store.quarantineUnreadable()
+            var shown = false
+            for draft in store.orphans() {
                 switch await answer(for: draft) {
                 case .recover:
-                    do { try await recover(draft) } catch {
+                    do {
+                        let url = fileURL(of: draft.info)
+                        var disk: Data?
+                        if let url { disk = await fileData(url) }
+                        let step = RecoveryStep(draft: draft, disk: disk)
+                        if step == .redundant { store.remove(draft.id) }
+                        if step == .intoOriginal, !shown, let url {
+                            try await show(url, recovering: draft)
+                        } else if step == .redundant, !shown, let url {
+                            try await show(url)
+                        } else if step != .redundant {
+                            let copy = try keepAsFile(draft)
+                            if !shown { try await show(copy) }
+                        }
+                        shown = true
+                    } catch {
                         mnoteDocument?.session?.errorMessage = error.localizedDescription
                     }
-                    // One window shows one document; the others are offered next launch.
-                    return
-                case .discard: DraftStore().remove(draft.id)
+                case .discard: store.remove(draft.id)
                 case .later: break
                 }
             }
@@ -271,11 +374,13 @@
         private enum Answer { case recover, discard, later }
 
         private func answer(for draft: Draft) async -> Answer {
-            switch UserDefaults.standard.string(forKey: "mnoteRecover") {
-            case "yes": return .recover
-            case "no": return .later
-            default: break
-            }
+            #if DEBUG
+                switch UserDefaults.standard.string(forKey: "mnoteRecover") {
+                case "yes": return .recover
+                case "no": return .later
+                default: break
+                }
+            #endif
             return await withCheckedContinuation { continuation in
                 let alert = UIAlertController(
                     title: "Recover unsaved changes in “\(draft.info.name)”?",
@@ -298,32 +403,18 @@
             }
         }
 
-        private func recover(_ draft: Draft) async throws {
-            if let url = fileURL(of: draft.info) {
-                try await show(url, recovering: draft)
-            } else {
-                // The file is gone: a new one with the draft's content.
-                var url = URL.documentsDirectory.appending(path: "\(draft.info.name) recovered.rnote")
-                if FileManager.default.fileExists(atPath: url.path) {
-                    url = URL.documentsDirectory.appending(path: "\(draft.id.uuidString).rnote")
-                }
-                try AtomicFile.write(draft.data, to: url)
-                try await show(url)
-                DraftStore().remove(draft.id)
-            }
-        }
-
         private func fileURL(of info: Draft.Info) -> URL? {
             var stale = false
             if let bookmark = info.bookmark,
                 let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale),
                 FileManager.default.fileExists(atPath: url.path)
             {
-                // Kept open: the document lives as long as the window.
-                _ = url.startAccessingSecurityScopedResource()
-                return url
+                access(url)
+                return url.resolved
             }
-            return nil
+            guard let path = info.filePath, FileManager.default.fileExists(atPath: path)
+            else { return nil }
+            return URL(filePath: path).resolved
         }
 
         // MARK: Browser
@@ -333,7 +424,7 @@
         ) {
             guard let url = documentURLs.first else { return }
             perform {
-                _ = url.startAccessingSecurityScopedResource()
+                self.access(url)
                 try await self.show(url)
             }
         }
@@ -344,9 +435,13 @@
                 URL?, UIDocumentBrowserViewController.ImportMode
             ) -> Void
         ) {
-            let url = URL.temporaryDirectory.appending(path: "Note.rnote")
+            // The browser numbers the names which are taken.
+            let folder = URL.temporaryDirectory.appending(path: "new-\(UUID().uuidString)")
+            let url = folder.appending(path: "Untitled.rnote")
             Task {
                 do {
+                    try FileManager.default.createDirectory(
+                        at: folder, withIntermediateDirectories: true)
                     try await Self.createDocument(at: url)
                     importHandler(url, .move)
                 } catch {
@@ -363,6 +458,11 @@
         }
     }
 
+    extension URL {
+        /// One spelling per file: `/var` and `/private/var`.
+        fileprivate var resolved: URL { resolvingSymlinksInPath() }
+    }
+
     /// The editor with its tools at the bottom; the bar at the top is the document view controller's.
     private struct IOSEditor: View {
         let session: DocumentSession
@@ -373,7 +473,11 @@
                 EditorView(session: session)
                     .toolbarVisibility(.hidden, for: .navigationBar)
                     .toolbar {
-                        if session.gate.isLocked, session.isDirty {
+                        if session.status == .conflict {
+                            ToolbarItem(placement: .bottomBar) {
+                                Button("Resolve…") { controller?.askAboutConflict() }
+                            }
+                        } else if session.status == .olderLocked(dirty: true) {
                             ToolbarItem(placement: .bottomBar) {
                                 Button("Save…") { controller?.askAboutOlderFile() }
                             }

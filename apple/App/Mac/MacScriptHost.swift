@@ -23,41 +23,68 @@
         }
 
         func scriptOpen(_ url: URL) async throws {
+            Testing.lastError = nil
             let (opened, _) = try await NSDocumentController.shared.openDocument(
                 withContentsOf: url, display: true)
             document = opened as? MnoteDocument
+            try await document?.ready()
         }
 
-        private func save(to url: URL, _ operation: NSDocument.SaveOperationType) async throws {
-            try await need().save(to: url, ofType: DocumentTypes.rnote, for: operation)
+        func scriptSaveAs(_ url: URL) async throws {
+            try await need().save(to: url, ofType: DocumentTypes.rnote, for: .saveAsOperation)
         }
 
-        func scriptSaveAs(_ url: URL) async throws { try await save(to: url, .saveAsOperation) }
-
-        /// What Save does, without its panels.
+        /// The Save command itself. A question it raises waits for `click`.
         func scriptSave() async throws {
             let document = try need()
-            guard let url = document.fileURL else { throw CocoaError(.fileNoSuchFile) }
-            // As the menu item would: nothing is written while the file is protected.
-            if document.session?.gate.isLocked == true {
-                try await document.autosave(withImplicitCancellability: false)
-            } else {
-                try await save(to: url, .saveOperation)
-            }
+            Task { await document.performSave() }
+            try await settle()
         }
 
+        /// The close button itself. A question it raises waits for `click`.
         func scriptClose() async throws {
-            let document = try need()
-            if document.session?.gate.isLocked != true, document.fileURL != nil {
-                try await document.autosave(withImplicitCancellability: false)
-            }
-            document.close()
-            self.document = nil
+            guard let window = try need().windowControllers.first?.window
+            else { throw CocoaError(.featureUnsupported) }
+            window.performClose(nil)
+            try await settle()
         }
 
-        func scriptQuit() { NSApp.terminate(nil) }
+        /// Until the question is up, or the work is done.
+        private func settle() async throws {
+            for _ in 0..<40 where Testing.prompt == nil {
+                try await Task.sleep(for: .milliseconds(50))
+                if let document, !NSDocumentController.shared.documents.contains(document) {
+                    self.document = nil
+                }
+            }
+        }
 
-        func scriptActivate() { current?.checkExternalChange() }
+        func scriptQuit() {
+            // From the run loop: terminating inside a task would block the replies to it.
+            NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+        }
+
+        func scriptActivate() {
+            guard let current else { return }
+            Task { await current.checkExternalChange() }
+        }
+
+        func scriptCommand(_ name: String) async throws {
+            let document = try need()
+            switch name {
+            case "revert":
+                guard let url = document.fileURL else { throw CocoaError(.fileNoSuchFile) }
+                try document.revert(toContentsOf: url, ofType: DocumentTypes.rnote)
+                try await document.ready()
+            case "duplicate":
+                self.document = try document.duplicate() as? MnoteDocument
+            default: throw CocoaError(.featureUnsupported)
+            }
+        }
+
+        func scriptMove(to url: URL) async throws {
+            try await need().move(to: url)
+        }
 
         private var documentWindows: [NSWindow] {
             NSApp.windows.filter { $0.windowController is EditorWindowController }
@@ -92,14 +119,6 @@
                     .representation(using: .png, properties: [:])
             else { throw CocoaError(.fileWriteUnknown) }
             return png
-        }
-
-        func scriptChoose(_ choice: SaveChoice, copy: URL?) async throws {
-            let document = try need()
-            let done = await withCheckedContinuation { continuation in
-                document.resolve(choice, copyURL: copy) { continuation.resume(returning: $0) }
-            }
-            if !done { throw CocoaError(.fileWriteUnknown) }
         }
     }
 #endif

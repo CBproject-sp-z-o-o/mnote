@@ -7,8 +7,10 @@ public import Observation
 public final class DocumentSession {
     public private(set) var engine: any DocumentEngine
     public private(set) var state: UiState?
-    /// Errors of posted commands, shown to the user.
-    public var errorMessage: String?
+    /// Errors and notices, shown to the user.
+    public var errorMessage: String? { didSet { if errorMessage == nil { noticeFile = nil } } }
+    /// A file the notice is about, e.g. the backup, which the user can be shown.
+    public var noticeFile: URL?
     /// The pen the toolbar shows: the choice at once, the engine's value once it has applied it.
     public var penStyle: PenStyle { pendingPenStyle?.style ?? state?.penStyle ?? .brush }
 
@@ -18,12 +20,32 @@ public final class DocumentSession {
     /// Revision held by the draft on disk.
     private var draftRevision: UInt64 = 0
 
+    /// Another application wrote the file while we had ink of our own.
+    public private(set) var conflict = false { didSet { updateGuard() } }
+    /// Ink was set aside because someone asked to write the file; the draft must stay.
+    @ObservationIgnored private var keptRevision: UInt64?
+    public private(set) var isRecovering = false
+    /// Consulted by the writing threads.
+    @ObservationIgnored public let writeGuard = WriteGuard()
+    @ObservationIgnored private var claim: DraftClaim?
+
+    public var status: DocumentStatus {
+        if isRecovering { return .recovering }
+        if conflict { return .conflict }
+        if gate.isLocked { return .olderLocked(dirty: isDirty) }
+        return isDirty ? .dirty : .clean
+    }
+
+    private func updateGuard() {
+        writeGuard.blocked = gate.isLocked || conflict
+    }
+
     /// Whether there is content which the file does not have.
     public var isDirty: Bool { isRecovered || contentRevision > savedRevision }
     /// The content came from a draft or a crash: the file does not have it.
     private var isRecovered = false
 
-    public var gate: SaveGate
+    public var gate: SaveGate { didSet { updateGuard() } }
     public let draftID: UUID
     public var name: String
     public var fileURL: URL?
@@ -59,6 +81,9 @@ public final class DocumentSession {
         self.drafts = drafts
         self.savedData = savedData
         self.reopen = reopen
+        claim = drafts.claim(draftID)
+        writeGuard.base = fileURL == nil ? nil : savedData.map(contentHash)
+        writeGuard.blocked = gate.isLocked
         attach(engine)
     }
 
@@ -84,6 +109,9 @@ public final class DocumentSession {
         self.savedData = savedData
         self.gate = gate
         isRecovered = false
+        conflict = false
+        keptRevision = nil
+        writeGuard.base = fileURL == nil ? nil : savedData.map(contentHash)
         schedule.written()
         draftTimer?.cancel()
         attach(engine)
@@ -133,18 +161,73 @@ public final class DocumentSession {
     public func saved(_ data: Data, revision: UInt64) {
         savedData = data
         isRecovered = false
+        conflict = false
+        writeGuard.base = contentHash(data)
         savedRevision = max(savedRevision, revision)
+        if let kept = keptRevision, revision > kept { keptRevision = nil }
+        // The save asked for by another writer: what it writes next may replace ours.
+        guard keptRevision == nil else { return }
         if revision >= contentRevision {
             drafts.remove(draftID)
             draftRevision = revision
             schedule.written()
             draftTimer?.cancel()
+        } else {
+            // What is on disk as a draft belongs to the previous file: write it anew.
+            draftRevision = revision
+            Task { await writeDraft() }
         }
     }
 
-    /// The user wants none of the unsaved content.
+    // MARK: Changes by others
+
+    /// Another application is about to write the file: put our unsaved ink aside first.
+    public func keepBeforeYielding() async {
+        await settle()
+        guard isDirty else { return }
+        keptRevision = contentRevision
+        await writeDraft(force: true)
+    }
+
+    /// The content now on disk. After `.reload` the shell loads it and calls `replace`.
+    public func fileChanged(disk: Data) async -> ChangeStep {
+        await settle()
+        let step = status.changeStep(
+            disk: contentHash(disk), base: writeGuard.base, kept: keptRevision != nil)
+        if step == .conflict {
+            conflict = true
+            await writeDraft(force: true)
+        }
+        return step
+    }
+
+    /// A write was refused because the file holds something else than we know.
+    public func writeWasRefused() async {
+        guard !conflict else { return }
+        conflict = true
+        await writeDraft(force: true)
+    }
+
+    /// Keep Mine: the next save may replace `disk`.
+    public func keepMine(over disk: Data?) {
+        conflict = false
+        keptRevision = nil
+        writeGuard.base = disk.map(contentHash)
+        markRecovered()
+    }
+
+    /// The file and our content agree, or the content lives elsewhere now.
+    public func release() {
+        keptRevision = nil
+        conflict = false
+        if !isDirty { drafts.remove(draftID) }
+    }
+
+    /// The user chose to have none of the unsaved content.
     public func discard() {
         isRecovered = false
+        conflict = false
+        keptRevision = nil
         draftTimer?.cancel()
         schedule.written()
         savedRevision = contentRevision
@@ -155,6 +238,13 @@ public final class DocumentSession {
     public func markRecovered() {
         isRecovered = true
         onContentChange?()
+    }
+
+    /// Adopt the content of a draft: dirty, and already in that draft.
+    public func adopted(_ draft: Draft) {
+        writeGuard.base = draft.info.baseHash
+        draftRevision = contentRevision
+        markRecovered()
     }
 
     // MARK: Drafts
@@ -175,7 +265,7 @@ public final class DocumentSession {
         Draft.Info(
             id: draftID, name: name, filePath: fileURL?.path(percentEncoded: false),
             bookmark: fileURL.flatMap { try? $0.bookmarkData(options: Self.bookmarkOptions) },
-            gate: gate)
+            gate: gate, baseHash: writeGuard.base)
     }
 
     private static var bookmarkOptions: URL.BookmarkCreationOptions {
@@ -187,9 +277,9 @@ public final class DocumentSession {
     }
 
     /// Write the draft now if something is not in it yet. One write at a time, off the main thread.
-    public func writeDraft() async {
+    public func writeDraft(force: Bool = false) async {
         await draftWrite?.value
-        guard needsDraft else { return }
+        guard needsDraft || (force && isDirty) else { return }
         draftTimer?.cancel()
         schedule.written()
         let engine = engine
@@ -199,7 +289,7 @@ public final class DocumentSession {
             do {
                 let revision = try await Self.writeDraft(engine: engine, info: info, to: drafts)
                 // A save or discard may have finished meanwhile.
-                if revision <= self.savedRevision {
+                if revision <= self.savedRevision, !self.isDirty, self.keptRevision == nil {
                     drafts.remove(info.id)
                 } else {
                     self.draftRevision = revision
@@ -215,7 +305,32 @@ public final class DocumentSession {
         await task.value
     }
 
-    /// For quit, resign-active and background: returns after the draft is on disk.
+    /// Apply what the engine has not told yet, strokes still in its queue included.
+    public func settle() async {
+        if let new = try? await engine.flushedState() { apply(new) }
+    }
+
+    /// For quit: like `flushDraft` without blocking.
+    public func keepForQuit() async throws {
+        await settle()
+        await draftWrite?.value
+        guard needsDraft else { return }
+        draftRevision = try await Self.writeDraft(engine: engine, info: draftInfo, to: drafts)
+    }
+
+    /// The document is closed: its draft, if any, is free to be recovered.
+    public func end() {
+        draftTimer?.cancel()
+        events?.cancel()
+        claim = nil
+    }
+
+    /// Block writes while the content is being replaced, e.g. a revert.
+    public func holdWrites(_ hold: Bool) {
+        if hold { writeGuard.blocked = true } else { updateGuard() }
+    }
+
+    /// For resign-active and background: returns after the draft is on disk.
     public func flushDraft() throws {
         let engine = engine
         // Strokes still in the queue count too.
@@ -239,6 +354,8 @@ public final class DocumentSession {
     // MARK: Crash of the engine
 
     private func recover(_ message: String) async {
+        isRecovering = true
+        defer { isRecovering = false }
         let draft = drafts.read(draftID)
         guard let data = draft?.data ?? savedData else {
             errorMessage = "The document engine stopped and there is nothing to reopen. \(message)"

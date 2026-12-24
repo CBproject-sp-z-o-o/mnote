@@ -66,20 +66,26 @@
         }
 
         func applicationDidBecomeActive(_ notification: Notification) {
-            for document in documents { document.checkExternalChange() }
+            for document in documents {
+                Task { await document.checkExternalChange() }
+            }
         }
 
         func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-            for document in documents {
-                do {
-                    try document.session?.flushDraft()
-                } catch {
-                    document.presentError(error)
-                    return .terminateCancel
+            guard !documents.isEmpty else { return .terminateNow }
+            Task {
+                for document in documents {
+                    do {
+                        try await document.session?.keepForQuit()
+                    } catch {
+                        sender.reply(toApplicationShouldTerminate: false)
+                        document.presentError(error)
+                        return
+                    }
                 }
+                sender.reply(toApplicationShouldTerminate: true)
             }
-            // NSDocumentController then saves or asks, document by document.
-            return .terminateNow
+            return .terminateLater
         }
 
         @objc func showSettings(_ sender: Any?) {

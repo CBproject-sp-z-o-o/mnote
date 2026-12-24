@@ -2,22 +2,34 @@
     import AppKit
     import MnoteCore
     import MnoteEngine
+    import Observation
     import Synchronization
 
-    /// The AppKit side of one document. Content, undo and drafts live in `session`.
+    /// What the window shows: nothing until the file is loaded.
+    @Observable final class EditorModel {
+        var session: DocumentSession?
+    }
+
+    /// The AppKit side of one document. Content, undo and drafts live in `session`, what may be
+    /// written or closed is decided by `session.status`.
     @objc(MnoteDocument)
     final class MnoteDocument: NSDocument {
-        private(set) var session: DocumentSession?
+        let model = EditorModel()
+        private(set) var session: DocumentSession? {
+            get { model.session }
+            set { model.session = newValue }
+        }
+        private var loading: Task<Void, any Error>?
+        private var checking: Task<Void, Never>?
 
         // Read by the nonisolated read and write callbacks.
         nonisolated private let engineBox = Box<EngineDocument?>(nil)
-        /// What was last read from or written to the file.
+        nonisolated private let guardBox = Box<WriteGuard?>(nil)
+        /// What was last written to the file.
         nonisolated private let written = Box<SaveResult?>(nil)
-        nonisolated private let diskData = Box<Data?>(nil)
-        /// The file must not be written now: older format, or an unresolved conflict.
-        nonisolated private let protected = Box(false)
-
-        private var hasConflict = false
+        /// Read from the file and not loaded into an engine yet.
+        nonisolated private let unread = Box<(data: Data, isRnote: Bool)?>(nil)
+        nonisolated private let refused = Box(false)
 
         override nonisolated class var autosavesInPlace: Bool { true }
         // Unsaved documents are kept by `DraftStore`, not by AppKit's own autosave.
@@ -25,36 +37,23 @@
 
         // MARK: Session
 
-        /// The session of a new document, with the user's defaults.
-        private func ensureSession() throws -> DocumentSession {
-            if let session { return session }
-            let engine = try EngineDocument(configJSON: DefaultsStore.shared.newDocumentConfigJSON)
-            return makeSession(engine: engine, gate: SaveGate(), data: nil)
-        }
-
         private func makeSession(
             engine: EngineDocument, gate: SaveGate, data: Data?, draftID: UUID = UUID()
         ) -> DocumentSession {
             let session = DocumentSession(
                 engine: engine, name: displayName, fileURL: fileURL, gate: gate, draftID: draftID,
                 savedData: data)
-            self.session = session
             engineBox.value = engine
+            guardBox.value = session.writeGuard
             hasUndoManager = false
             session.onContentChange = { [weak self] in self?.contentChanged() }
-            updateProtection()
+            self.session = session
             return session
         }
 
         private func contentChanged() {
             engineBox.value = session?.engine as? EngineDocument
             updateChangeCount(.changeDone)
-        }
-
-        private var isProtected: Bool { (session?.gate.isLocked ?? false) || hasConflict }
-
-        private func updateProtection() {
-            protected.value = isProtected
         }
 
         override nonisolated var fileURL: URL? {
@@ -69,54 +68,90 @@
         }
 
         override func makeWindowControllers() {
-            do {
-                addWindowController(EditorWindowController(session: try ensureSession()))
-            } catch {
-                presentError(error)
+            if session == nil {
+                if unread.value != nil {
+                    startLoading()
+                } else {
+                    do {
+                        let engine = try EngineDocument(
+                            configJSON: DefaultsStore.shared.newDocumentConfigJSON)
+                        _ = makeSession(engine: engine, gate: SaveGate(), data: nil)
+                    } catch {
+                        report(error)
+                        return
+                    }
+                }
             }
+            addWindowController(EditorWindowController(model: model))
         }
 
         // MARK: Reading
 
-        override nonisolated class func canConcurrentlyReadDocuments(ofType typeName: String)
-            -> Bool
-        {
-            false
-        }
-
         override nonisolated func read(from data: Data, ofType typeName: String) throws {
-            let loaded = try LoadedDocument.load(data: data, isRnote: typeName != DocumentTypes.xopp)
-            diskData.value = data
-            // Not concurrent (see above), so this is the main thread.
-            MainActor.assumeIsolated { adopt(loaded) }
+            unread.value = (data, typeName != DocumentTypes.xopp)
+            // Not concurrent, so this is the main thread.
+            MainActor.assumeIsolated {
+                if session != nil { revertContent() }
+            }
         }
 
-        private func adopt(_ loaded: LoadedDocument) {
+        private func startLoading() {
+            guard loading == nil, let (data, isRnote) = unread.value else { return }
+            loading = Task {
+                do {
+                    let loaded = try await LoadedDocument.loadAsync(data: data, isRnote: isRnote)
+                    unread.value = nil
+                    _ = makeSession(engine: loaded.engine, gate: loaded.gate, data: loaded.data)
+                } catch {
+                    report(error)
+                    close()
+                    throw error
+                }
+            }
+        }
+
+        /// Returns when the document has its content.
+        func ready() async throws {
+            startLoading()
+            try await loading?.value
+        }
+
+        /// The user's Revert: theirs replaces ours, but only once it could be read.
+        private func revertContent() {
+            guard let (data, isRnote) = unread.value, let session else { return }
+            // Nothing may write the old content over the version being loaded.
+            session.holdWrites(true)
+            loading = Task {
+                do {
+                    let loaded = try await LoadedDocument.loadAsync(data: data, isRnote: isRnote)
+                    session.discard()
+                    install(loaded)
+                } catch {
+                    session.holdWrites(false)
+                    report(error)
+                }
+                unread.value = nil
+            }
+        }
+
+        private func install(_ loaded: LoadedDocument) {
+            guard let session else { return }
+            session.replace(engine: loaded.engine, savedData: loaded.data, gate: loaded.gate)
             engineBox.value = loaded.engine
-            if let session {
-                // Revert.
-                hasConflict = false
-                session.discard()
-                session.replace(engine: loaded.engine, savedData: loaded.data, gate: loaded.gate)
-                updateProtection()
-            } else {
-                _ = makeSession(engine: loaded.engine, gate: loaded.gate, data: loaded.data)
-            }
+            updateChangeCount(.changeCleared)
+            adoptModificationDate()
         }
 
-        /// Take over the content of a draft, as unsaved changes.
-        func recover(_ draft: Draft) throws {
-            let loaded = try LoadedDocument.load(data: draft.data, isRnote: true)
-            session?.discard()
-            session = nil
+        /// Take over the content of a draft, as unsaved changes. Never over other unsaved content.
+        func recover(_ draft: Draft, asCopy: Bool) async throws {
+            let content = try await LoadedDocument.loadAsync(data: draft.data, isRnote: true)
+            var disk: Data?
+            if !asCopy, let fileURL { disk = await fileData(fileURL) }
+            if let session, !session.status.isUnchanged { throw CocoaError(.featureUnsupported) }
             let session = makeSession(
-                engine: loaded.engine, gate: draft.info.gate, data: diskData.value,
+                engine: content.engine, gate: asCopy ? SaveGate() : draft.info.gate, data: disk,
                 draftID: draft.id)
-            for controller in windowControllers {
-                removeWindowController(controller)
-                controller.close()
-            }
-            session.markRecovered()
+            session.adopted(draft)
         }
 
         // MARK: Writing
@@ -132,10 +167,14 @@
             to url: URL, ofType typeName: String,
             for saveOperation: NSDocument.SaveOperationType
         ) throws {
-            guard !protected.value || url.standardizedFileURL != fileURL?.standardizedFileURL else {
+            let isOwnFile = url.standardizedFileURL == fileURL?.standardizedFileURL
+            let writeGuard = guardBox.value
+            if isOwnFile, writeGuard?.refusal(overwriting: try? Data(contentsOf: url)) != nil {
+                refused.value = true
                 throw CocoaError(.userCancelled)
             }
             try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
+            if isOwnFile, let data = written.value?.data { writeGuard?.base = contentHash(data) }
         }
 
         /// Runs in the background: only here the document is encoded and written.
@@ -154,12 +193,17 @@
             completionHandler: @escaping ((any Error)?) -> Void
         ) {
             let isNewFile = url.standardizedFileURL != fileURL?.standardizedFileURL
+            refused.value = false
             super.save(to: url, ofType: typeName, for: saveOperation) { [weak self] error in
                 MainActor.assumeIsolated {
+                    guard let self else { return completionHandler(error) }
                     if error == nil, saveOperation != .saveToOperation,
                         saveOperation != .autosaveElsewhereOperation
                     {
-                        self?.didSave(toNewFile: isNewFile)
+                        self.didSave(toNewFile: isNewFile)
+                    } else if self.refused.value, self.session?.gate.isLocked == false {
+                        // Someone else's content is in the file.
+                        Task { await self.writeWasRefused() }
                     }
                     completionHandler(error)
                 }
@@ -168,12 +212,10 @@
 
         private func didSave(toNewFile: Bool) {
             guard let session, let result = written.value else { return }
-            diskData.value = result.data
             // The content now lives in a file of the current format.
             if toNewFile {
+                session.release()
                 session.gate = SaveGate()
-                hasConflict = false
-                updateProtection()
             }
             session.saved(result.data, revision: result.contentRevision)
             session.refresh()
@@ -181,45 +223,287 @@
             if session.isDirty { updateChangeCount(.changeDone) }
         }
 
-        // MARK: Older files
+        private func writeWasRefused() async {
+            guard let session, !session.conflict else { return }
+            await session.writeWasRefused()
+            askAboutConflict()
+        }
+
+        override nonisolated func writableTypes(
+            for saveOperation: NSDocument.SaveOperationType
+        ) -> [String] {
+            [DocumentTypes.rnote]
+        }
 
         // Untitled documents are kept by `DraftStore` only: an AppKit autosave of them would be
         // reopened after a crash beside the recovered draft.
         override var hasUnautosavedChanges: Bool {
-            isProtected || fileURL == nil ? false : super.hasUnautosavedChanges
+            (session?.writeGuard.blocked ?? true) || fileURL == nil
+                ? false : super.hasUnautosavedChanges
         }
 
         override func autosave(
             withImplicitCancellability implicitlyCancellable: Bool,
             completionHandler: @escaping ((any Error)?) -> Void
         ) {
-            checkExternalChange()
-            guard isProtected || fileURL == nil else {
-                super.autosave(
-                    withImplicitCancellability: implicitlyCancellable,
-                    completionHandler: completionHandler)
+            // Synchronously when the file is as we left it: AppKit saves for a coordinated reader
+            // or writer while it holds the document, and waits for this.
+            if let session, !session.writeGuard.blocked, let fileURL,
+                modificationDate(of: fileURL) == fileModificationDate
+            {
+                superAutosave(implicitlyCancellable, completionHandler)
                 return
             }
-            // Only the draft, until the user chose.
             Task {
-                await session?.writeDraft()
-                completionHandler(nil)
+                await checkExternalChange()
+                if let session, !session.writeGuard.blocked, fileURL != nil {
+                    superAutosave(implicitlyCancellable, completionHandler)
+                } else {
+                    // Only the draft, until the user chose.
+                    await session?.writeDraft()
+                    completionHandler(nil)
+                }
             }
         }
 
+        private func superAutosave(
+            _ implicitlyCancellable: Bool, _ completionHandler: @escaping ((any Error)?) -> Void
+        ) {
+            super.autosave(
+                withImplicitCancellability: implicitlyCancellable,
+                completionHandler: completionHandler)
+        }
+
+        // MARK: Save
+
         override func save(_ sender: Any?) {
+            Task { await performSave() }
+        }
+
+        /// What Save does in every state. Returns whether the file has the content now.
+        @discardableResult func performSave() async -> Bool {
+            guard let session else { return false }
             // Another application may have written the file without telling anyone.
-            checkExternalChange()
-            guard !hasConflict else { return }
-            guard let session, session.gate.isLocked else { return super.save(sender) }
-            session.refresh()
-            // Nothing changed: the file stays as it is.
-            guard session.isDirty else { return }
-            askForOlderFile(then: { _ in })
+            await checkExternalChange()
+            await session.settle()
+            switch session.status.saveStep(hasFile: fileURL != nil) {
+            case .write:
+                return await write(to: fileURL!, .saveOperation)
+            case .askWhere:
+                return await saveToChosenFile()
+            case .askConflict:
+                askAboutConflict()
+                return false
+            case .askOlderFile:
+                return await withCheckedContinuation { continuation in
+                    askAboutOlderFile(allowingDiscard: false) { continuation.resume(returning: $0) }
+                }
+            case .nothing:
+                if session.gate.isLocked {
+                    session.errorMessage = "Nothing has changed, so the file stays as it is."
+                }
+                return true
+            }
+        }
+
+        private func write(to url: URL, _ operation: NSDocument.SaveOperationType) async -> Bool {
+            await withCheckedContinuation { continuation in
+                save(to: url, ofType: DocumentTypes.rnote, for: operation) { error in
+                    // A refusal is answered by its own question.
+                    if let error, (error as? CocoaError)?.code != .userCancelled {
+                        self.report(error)
+                    }
+                    continuation.resume(returning: error == nil)
+                }
+            }
+        }
+
+        /// The save panel. The conflict or older file stays until the new file is written.
+        private func saveToChosenFile() async -> Bool {
+            guard let url = await chooseFile() else { return false }
+            return await write(to: url, .saveAsOperation)
+        }
+
+        private func chooseFile() async -> URL? {
+            #if DEBUG
+                if Testing.argument != nil { return Testing.takePanelAnswer() }
+            #endif
+            guard let window = windowForSheet else { return nil }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.init(DocumentTypes.rnote) ?? .data]
+            panel.nameFieldStringValue = "\(displayName ?? "Note").rnote"
+            return await panel.beginSheetModal(for: window) == .OK ? panel.url : nil
+        }
+
+        // MARK: Questions
+
+        private func ask(_ prompt: DocumentPrompt) {
+            #if DEBUG
+                if Testing.argument != nil {
+                    Testing.prompt = prompt
+                    return
+                }
+            #endif
+            let alert = NSAlert()
+            alert.messageText = prompt.title
+            alert.informativeText = prompt.message
+            for button in prompt.buttons {
+                alert.addButton(withTitle: button.title).hasDestructiveAction =
+                    button.role == .destructive
+            }
+            let respond = { (response: NSApplication.ModalResponse) in
+                let first = NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+                let index = response.rawValue - first
+                if prompt.buttons.indices.contains(index) { prompt.buttons[index].action() }
+            }
+            if let window = windowForSheet {
+                alert.beginSheetModal(for: window, completionHandler: respond)
+            } else {
+                respond(alert.runModal())
+            }
+        }
+
+        private func report(_ error: any Error) {
+            #if DEBUG
+                if Testing.argument != nil {
+                    Testing.lastError = error.localizedDescription
+                    return
+                }
+            #endif
+            presentError(error)
+        }
+
+        private func askAboutOlderFile(allowingDiscard: Bool, then: @escaping (Bool) -> Void) {
+            guard let session else { return then(false) }
+            ask(
+                .olderFile(
+                    session.gate.origin,
+                    upgrade: { Task { then(await self.upgrade()) } },
+                    saveCopy: { Task { then(await self.saveToChosenFile()) } },
+                    discard: allowingDiscard
+                        ? {
+                            session.discard()
+                            then(true)
+                        } : nil,
+                    cancel: { then(false) }))
+        }
+
+        private func upgrade() async -> Bool {
+            guard let session, let fileURL, case .olderRnote(let version) = session.gate.origin
+            else { return false }
+            do {
+                let backup = try Backup.keep(
+                    original: fileURL, version: version, fallback: AppDirectories.backups)
+                session.gate.unlock()
+                guard await write(to: fileURL, .saveOperation) else { return false }
+                session.noticeFile = backup
+                session.errorMessage =
+                    "The original was kept as \(backup.path(percentEncoded: false))."
+                return true
+            } catch {
+                report(error)
+                return false
+            }
+        }
+
+        /// `then` tells whether nothing is left unsaved.
+        private func askAboutConflict(then: @escaping (Bool) -> Void = { _ in }) {
+            guard let session else { return then(false) }
+            ask(
+                .conflict(
+                    displayName,
+                    keepMine: { Task { then(await self.keepMine()) } },
+                    reload: { Task { then(await self.reload()) } },
+                    saveCopy: { Task { then(await self.saveToChosenFile()) } },
+                    cancel: { then(false) }))
+            _ = session
+        }
+
+        private func keepMine() async -> Bool {
+            guard let session, let fileURL else { return false }
+            session.keepMine(over: await fileData(fileURL))
+            adoptModificationDate()
+            updateChangeCount(.changeDone)
+            if session.gate.isLocked { return false }
+            return await write(to: fileURL, .saveOperation)
+        }
+
+        /// The user's choice to have theirs: ours is dropped only once theirs could be read.
+        private func reload() async -> Bool {
+            guard let session, let fileURL, let data = await fileData(fileURL) else { return false }
+            do {
+                let loaded = try await LoadedDocument.loadAsync(
+                    data: data, isRnote: fileType != DocumentTypes.xopp)
+                session.discard()
+                install(loaded)
+                return true
+            } catch {
+                report(error)
+                return false
+            }
+        }
+
+        // MARK: Closing
+
+        override func canClose(
+            withDelegate delegate: Any, shouldClose shouldCloseSelector: Selector?,
+            contextInfo: UnsafeMutableRawPointer?
+        ) {
+            let reply = { (should: Bool) in
+                // -(void)document:shouldClose:contextInfo:
+                guard let shouldCloseSelector, let object = delegate as? NSObject else { return }
+                typealias Callback = @convention(c) (
+                    NSObject, Selector, NSDocument, Bool, UnsafeMutableRawPointer?
+                ) -> Void
+                let callback = unsafeBitCast(
+                    object.method(for: shouldCloseSelector), to: Callback.self)
+                callback(object, shouldCloseSelector, self, should, contextInfo)
+            }
+            Task { await decideClose(reply) }
+        }
+
+        private func decideClose(_ reply: @escaping (Bool) -> Void) async {
+            guard let session else { return reply(true) }
+            await checkExternalChange()
+            await session.settle()
+            let done = { (saved: Bool) in
+                if saved { self.updateChangeCount(.changeCleared) }
+                reply(saved)
+            }
+            switch session.status.closeStep(hasFile: fileURL != nil) {
+            case .close:
+                done(true)
+            case .writeThenClose:
+                let saved = await write(to: fileURL!, .saveOperation)
+                done(saved && session.status == .clean)
+            case .askConflict:
+                askAboutConflict(then: done)
+            case .askOlderFile:
+                askAboutOlderFile(allowingDiscard: true, then: done)
+            case .askUntitled:
+                ask(
+                    .untitled(
+                        displayName,
+                        save: { Task { done(await self.saveToChosenFile()) } },
+                        delete: {
+                            session.discard()
+                            done(true)
+                        },
+                        cancel: { done(false) }))
+            }
+        }
+
+        /// Closing never discards: what was not written stays in the draft.
+        override func close() {
+            loading?.cancel()
+            if let session, session.status != .clean {
+                do { try session.flushDraft() } catch { report(error) }
+            }
+            super.close()
         }
 
         override func duplicate() throws -> NSDocument {
-            guard isProtected, let session else { return try super.duplicate() }
+            guard let session, session.writeGuard.blocked else { return try super.duplicate() }
             // AppKit would autosave into the file first.
             try session.flushDraft()
             let engine = engineBox.value!
@@ -235,200 +519,85 @@
             return copy
         }
 
-        override func canClose(
-            withDelegate delegate: Any, shouldClose shouldCloseSelector: Selector?,
-            contextInfo: UnsafeMutableRawPointer?
-        ) {
-            session?.refresh()
-            guard let session, session.gate.isLocked, session.isDirty else {
-                super.canClose(
-                    withDelegate: delegate, shouldClose: shouldCloseSelector,
-                    contextInfo: contextInfo)
-                return
-            }
-            askForOlderFile(allowingDiscard: true) { [weak self] proceed in
-                guard let self else { return }
-                if proceed {
-                    updateChangeCount(.changeCleared)
-                    superCanClose(delegate, shouldCloseSelector, contextInfo)
-                } else if let shouldCloseSelector, let object = delegate as? NSObject {
-                    // -(void)document:shouldClose:contextInfo: with NO.
-                    typealias Callback = @convention(c) (
-                        NSObject, Selector, NSDocument, Bool, UnsafeMutableRawPointer?
-                    ) -> Void
-                    let callback = unsafeBitCast(
-                        object.method(for: shouldCloseSelector), to: Callback.self)
-                    callback(object, shouldCloseSelector, self, false, contextInfo)
-                }
-            }
-        }
-
-        private func superCanClose(
-            _ delegate: Any, _ shouldCloseSelector: Selector?, _ contextInfo: UnsafeMutableRawPointer?
-        ) {
-            super.canClose(
-                withDelegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
-        }
-
-        private func askForOlderFile(
-            allowingDiscard: Bool = false, then: @escaping (Bool) -> Void
-        ) {
-            guard let session, let window = windowForSheet else { return then(false) }
-            let options = SaveChoice.options(for: session.gate.origin)
-            let alert = NSAlert()
-            switch session.gate.origin {
-            case .olderRnote(let version):
-                alert.messageText = "This document was made with rnote \(version)"
-                alert.informativeText =
-                    "Saving in the current format means rnote \(version) may show it wrongly. "
-                    + "A backup of the original is kept."
-            default:
-                alert.messageText = "Save this document as a new .rnote file"
-                alert.informativeText = "The original file is not changed."
-            }
-            var actions: [() -> Void] = []
-            for option in options {
-                switch option {
-                case .upgradeKeepingBackup:
-                    alert.addButton(withTitle: "Save as 0.15")
-                    actions.append { [weak self] in
-                        self?.resolve(.upgradeKeepingBackup, then: then)
-                    }
-                case .saveCopy:
-                    alert.addButton(withTitle: "Save a Copy…")
-                    actions.append { [weak self] in self?.resolve(.saveCopy, then: then) }
-                // M3: the 0.14 export makes this an option.
-                case .keepOlderFormat: break
-                }
-            }
-            alert.addButton(withTitle: "Cancel")
-            actions.append { then(false) }
-            if allowingDiscard {
-                alert.addButton(withTitle: "Discard Changes").hasDestructiveAction = true
-                actions.append { [weak self] in
-                    self?.session?.discard()
-                    then(true)
-                }
-            }
-            alert.beginSheetModal(for: window) { response in
-                let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-                actions[index]()
-            }
-        }
-
-        /// Carry out the choice. `copyURL` skips the save panel (scripted tests).
-        func resolve(_ choice: SaveChoice, copyURL: URL? = nil, then: @escaping (Bool) -> Void) {
-            guard let session else { return then(false) }
-            switch choice {
-            case .keepOlderFormat:
-                then(false)
-            case .saveCopy:
-                if let copyURL {
-                    save(to: copyURL, ofType: DocumentTypes.rnote, for: .saveAsOperation) { error in
-                        if let error { self.presentError(error) }
-                        then(error == nil)
-                    }
-                } else {
-                    runModalSavePanel(for: .saveAsOperation, delegate: nil, didSave: nil, contextInfo: nil)
-                    then(false)
-                }
-            case .upgradeKeepingBackup:
-                guard let fileURL, case .olderRnote(let version) = session.gate.origin else {
-                    return then(false)
-                }
-                do {
-                    let backup = try Backup.keep(
-                        original: fileURL, version: version, fallback: AppDirectories.backups)
-                    session.gate.unlock()
-                    updateProtection()
-                    save(to: fileURL, ofType: DocumentTypes.rnote, for: .saveOperation) { error in
-                        if let error {
-                            self.presentError(error)
-                        } else {
-                            self.session?.errorMessage =
-                                "The original was kept as \(backup.path(percentEncoded: false))."
-                        }
-                        then(error == nil)
-                    }
-                } catch {
-                    presentError(error)
-                    then(false)
-                }
-            }
-        }
-
-        override nonisolated func writableTypes(for saveOperation: NSDocument.SaveOperationType) -> [String] {
-            [DocumentTypes.rnote]
-        }
-
-        override func close() {
-            // Closing with unsaved content only happens after "Don't Save" or "Delete".
-            if let session, session.isDirty { session.discard() }
-            super.close()
-        }
-
         // MARK: Changes by others
 
+        // Not `super`: it reverts the document without asking.
         override nonisolated func presentedItemDidChange() {
-            super.presentedItemDidChange()
-            Task { @MainActor in self.checkExternalChange() }
+            Task { @MainActor in await self.checkExternalChange() }
         }
 
-        func checkExternalChange() {
-            guard let fileURL, let session, !hasConflict,
-                let data = try? Data(contentsOf: fileURL), let known = diskData.value,
-                data != known, data != written.value?.data
+        // A writer asks for our changes before it replaces or merges the file: keep them first.
+        override nonisolated func savePresentedItemChanges(
+            completionHandler: @escaping @Sendable ((any Error)?) -> Void
+        ) {
+            Task { @MainActor in
+                await self.session?.keepBeforeYielding()
+                self.superSavePresentedItemChanges(completionHandler)
+            }
+        }
+
+        private func superSavePresentedItemChanges(
+            _ completionHandler: @escaping @Sendable ((any Error)?) -> Void
+        ) {
+            super.savePresentedItemChanges(completionHandler: completionHandler)
+        }
+
+        /// Looks at the file; asks if both sides changed. One look at a time.
+        func checkExternalChange() async {
+            let previous = checking
+            let task = Task {
+                await previous?.value
+                await lookAtFile()
+            }
+            checking = task
+            await task.value
+        }
+
+        private func lookAtFile() async {
+            guard let fileURL, let session, loading == nil || unread.value == nil,
+                let data = await fileData(fileURL)
             else { return }
-            session.refresh()
-            if !session.isDirty {
-                reload(data)
-                return
-            }
-            hasConflict = true
-            updateProtection()
-            #if DEBUG
-                if Testing.argument != nil { return }
-            #endif
-            guard let window = windowForSheet else { return }
-            let alert = NSAlert()
-            alert.messageText = "“\(displayName ?? "")” was changed by another application"
-            alert.informativeText = "You also have unsaved changes."
-            alert.addButton(withTitle: "Keep Mine")
-            alert.addButton(withTitle: "Reload")
-            alert.addButton(withTitle: "Save a Copy…")
-            alert.beginSheetModal(for: window) { [weak self] response in
-                guard let self else { return }
-                diskData.value = data
-                switch response {
-                case .alertFirstButtonReturn:
-                    hasConflict = false
-                    // Else AppKit asks again at the next save.
-                    fileModificationDate = modificationDate(of: fileURL)
-                    updateProtection()
-                    updateChangeCount(.changeDone)
-                case .alertSecondButtonReturn:
-                    reload(data)
-                default:
-                    // The conflict stays until the copy is saved, so nothing overwrites theirs.
-                    runModalSavePanel(
-                        for: .saveAsOperation, delegate: nil, didSave: nil, contextInfo: nil)
-                }
+            let wasConflict = session.conflict
+            switch await session.fileChanged(disk: data) {
+            case .ignore:
+                if session.writeGuard.base == contentHash(data) { adoptModificationDate() }
+            case .reload:
+                await reloadUnchanged(data)
+            case .conflict:
+                if !wasConflict { askAboutConflict() }
             }
         }
 
-        private func reload(_ data: Data) {
-            guard let fileURL else { return }
+        /// The file changed and we have nothing of our own, unless something is drawn meanwhile.
+        private func reloadUnchanged(_ data: Data) async {
+            guard let session else { return }
+            let revision = session.contentRevision
             do {
-                try revert(toContentsOf: fileURL, ofType: fileType ?? DocumentTypes.rnote)
+                let loaded = try await LoadedDocument.loadAsync(
+                    data: data, isRnote: fileType != DocumentTypes.xopp)
+                await session.settle()
+                if session.contentRevision == revision, !session.isDirty {
+                    install(loaded)
+                } else if await session.fileChanged(disk: data) == .conflict {
+                    askAboutConflict()
+                }
             } catch {
-                // Keep what is in memory, and tell why the file cannot be read.
-                diskData.value = data
-                presentError(error)
+                // Keep what is in memory; the file cannot be saved over without asking.
+                report(error)
             }
         }
 
         private func modificationDate(of url: URL) -> Date? {
-            try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            var url = url
+            url.removeAllCachedResourceValues()
+            return try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate
+        }
+
+        /// Else AppKit asks on its own at the next save.
+        private func adoptModificationDate() {
+            guard let fileURL else { return }
+            fileModificationDate = modificationDate(of: fileURL)
         }
     }
 #endif

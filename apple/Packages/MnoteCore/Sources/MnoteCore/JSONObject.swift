@@ -40,6 +40,24 @@ public struct JSONObject: @unchecked Sendable {
         set { values[key] = newValue?.values }
     }
 
+    /// These values, replaced by those of `other` where it has the same key with the same kind.
+    func merging(_ other: JSONObject) -> JSONObject {
+        var result = values
+        for (key, expected) in values {
+            guard let actual = other.values[key] else { continue }
+            switch expected {
+            case let expected as [String: Any]:
+                if let actual = actual as? [String: Any] {
+                    result[key] = JSONObject(expected).merging(JSONObject(actual)).values
+                }
+            case is String where actual is String, is NSNumber where actual is NSNumber:
+                result[key] = actual
+            default: break
+            }
+        }
+        return JSONObject(result)
+    }
+
     /// Whether every key of `model` is here with a value of the same kind.
     func matches(_ model: JSONObject) -> Bool {
         model.values.allSatisfy { key, expected in

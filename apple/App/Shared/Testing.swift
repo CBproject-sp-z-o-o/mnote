@@ -13,7 +13,8 @@
         func scriptSaveAs(_ url: URL) async throws
         func scriptSave() async throws
         func scriptClose() async throws
-        func scriptChoose(_ choice: SaveChoice, copy: URL?) async throws
+        func scriptCommand(_ name: String) async throws
+        func scriptMove(to url: URL) async throws
         func scriptQuit()
         func scriptActivate()
         var windowSummary: String { get }
@@ -33,6 +34,17 @@
             else { return nil }
             return arguments[i + 1]
         }
+        /// The question waiting for `click`.
+        static var prompt: DocumentPrompt?
+        static var lastError: String?
+        private static var panelAnswer: URL?
+
+        /// What the next save panel returns; nil cancels it.
+        static func takePanelAnswer() -> URL? {
+            defer { panelAnswer = nil }
+            return panelAnswer
+        }
+
         static var isActive: Bool {
             argument != nil || ProcessInfo.processInfo.arguments.contains("-mnoteTesting")
         }
@@ -75,6 +87,7 @@
                         format: " bg=%.2f,%.2f,%.2f patternColor=%.2f", background.color.red,
                         background.color.green, background.color.blue, background.patternColor.red)
                     + " dirty=\(session.isDirty) locked=\(session.gate.isLocked)"
+                    + " status=\(session.status)"
             } catch {
                 return "error=\(error.localizedDescription)"
             }
@@ -130,10 +143,20 @@
             case "sleep": try await Task.sleep(for: .seconds(Double(args[0]) ?? 1))
             case "report": log("report \(await describe(try session()))")
             case "undo": try session().undo()
-            case "choose":
-                try await host.scriptChoose(
-                    args[0] == "upgrade" ? .upgradeKeepingBackup : .saveCopy,
-                    copy: args.count > 1 ? url(args[1]) : nil)
+            case "prompt":
+                log("prompt \(prompt.map { "\($0.title) \($0.buttons.map(\.title))" } ?? "none")")
+            // Press a button of the waiting question.
+            case "click":
+                let title = args.joined(separator: " ")
+                guard let button = prompt?.buttons.first(where: { $0.title == title })
+                else { throw CocoaError(.featureUnsupported) }
+                prompt = nil
+                button.action()
+                try await Task.sleep(for: .seconds(1))
+            // panel <path>: the answer of the next save panel. Without a path it is cancelled.
+            case "panel": panelAnswer = args.first.map(url)
+            case "revert", "duplicate": try await host.scriptCommand(command)
+            case "move": try await host.scriptMove(to: url(args[0]))
             // setDefaults <background grey> <pattern grey> <pattern>
             case "setDefaults":
                 DefaultsStore.shared.update { document in
@@ -212,7 +235,7 @@
                 try FileManager.default.setAttributes(
                     [.posixPermissions: Int(args[1]) == 1 ? 0o500 : 0o700],
                     ofItemAtPath: url(args[0]).path)
-            case "error": log("error \((try session()).errorMessage ?? "none")")
+            case "error": log("error \(host.currentSession?.errorMessage ?? lastError ?? "none")")
             case "quit": host.scriptQuit()
             case "drafts":
                 let drafts = DraftStore().all()

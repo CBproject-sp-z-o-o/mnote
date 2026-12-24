@@ -20,6 +20,10 @@ public enum Backup {
                 }
                 do {
                     try AtomicFile.write(data, to: url)
+                    // Read back before anyone touches the original.
+                    guard try Data(contentsOf: url) == data else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
                     return url
                 } catch {
                     lastError = error

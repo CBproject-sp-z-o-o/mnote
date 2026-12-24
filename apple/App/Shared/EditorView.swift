@@ -87,6 +87,15 @@ struct EditorView: View {
         if let message = session.errorMessage {
             HStack {
                 Text(message)
+                if let file = session.noticeFile {
+                    #if os(macOS)
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([file])
+                        }
+                    #else
+                        ShareLink("Share Backup", item: file)
+                    #endif
+                }
                 Button("OK") { session.errorMessage = nil }
             }
             .padding()

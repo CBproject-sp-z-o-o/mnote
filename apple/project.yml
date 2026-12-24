@@ -95,6 +95,10 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         "CODE_SIGN_IDENTITY[sdk=macosx*]": "-"
         PROVISIONING_PROFILE_SPECIFIER: ""
+      configs:
+        Release:
+          # Without get-task-allow.
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
   mnoteUITests:
     type: bundle.ui-testing
     supportedDestinations: [iOS]
