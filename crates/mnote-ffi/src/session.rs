@@ -70,6 +70,23 @@ struct Queue {
     tx: mpsc::UnboundedSender<Msg>,
 }
 
+impl Queue {
+    /// Returns the command sequence number, or 0 if the engine is gone.
+    fn send(&mut self, msg: impl FnOnce(u64) -> Msg) -> u64 {
+        let seq = self.seq + 1;
+        match self.tx.unbounded_send(msg(seq)) {
+            Ok(()) => {
+                self.seq = seq;
+                seq
+            }
+            Err(_) => 0,
+        }
+    }
+}
+
+/// Larger pen pushes are queued in pieces of this size.
+const PEN_CHUNK: usize = 4096;
+
 #[derive(Default)]
 struct HostCamera {
     latest: Option<(MnoteCamera, u64)>,
@@ -293,15 +310,7 @@ impl DocShared {
         if !self.accepts() {
             return 0;
         }
-        let mut queue = lock(&self.queue);
-        let seq = queue.seq + 1;
-        match queue.tx.unbounded_send(msg(seq)) {
-            Ok(()) => {
-                queue.seq = seq;
-                seq
-            }
-            Err(_) => 0,
-        }
+        lock(&self.queue).send(msg)
     }
 
     pub(crate) fn post(&self, job: impl FnOnce(&mut Session) + Send + 'static) -> u64 {
@@ -323,12 +332,20 @@ impl DocShared {
         rx.await.map_err(|_| self.gone())
     }
 
-    pub(crate) fn push_pen(&self, samples: Vec<MnotePenSample>) -> u64 {
+    /// Queue the samples in pieces, so that frames can come in between. The queue stays locked,
+    /// so that nothing else gets in between them.
+    pub(crate) fn push_pen(&self, samples: &[MnotePenSample]) -> u64 {
+        if !self.accepts() {
+            return 0;
+        }
         let camera = lock(&self.camera).latest;
-        self.send(|seq| Msg::Pen {
-            seq,
-            camera,
-            samples,
+        let mut queue = lock(&self.queue);
+        samples.chunks(PEN_CHUNK).fold(0, |_, chunk| {
+            queue.send(|seq| Msg::Pen {
+                seq,
+                camera,
+                samples: chunk.to_vec(),
+            })
         })
     }
 

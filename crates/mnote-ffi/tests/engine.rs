@@ -493,3 +493,36 @@ fn discarded_input_leaves_no_trace_and_keeps_its_place_in_the_queue() {
     doc.close();
     assert_eq!(mnote_pen_discard(id), 0);
 }
+
+/// A discard from another thread must not land inside a push, however large.
+#[test]
+fn a_large_push_is_one_piece_in_the_queue() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _serial = serial();
+    let (doc, _) = new_document();
+    let id = doc.id();
+    // Sixteen queue pieces. Hover samples this close in time cost the engine next to nothing.
+    let t = uptime();
+    let samples: Vec<_> = (0..16 * 4096)
+        .map(|_| sample(10.0, 10.0, t, mnote_ffi::capi::MnotePenPhase::Hover))
+        .collect();
+    let done = AtomicBool::new(false);
+    let (pushes, discards) = std::thread::scope(|scope| {
+        let discarding = scope.spawn(|| {
+            let mut seqs = Vec::new();
+            while !done.load(Ordering::Relaxed) {
+                seqs.push(mnote_pen_discard(id));
+                std::thread::sleep(std::time::Duration::from_micros(20));
+            }
+            seqs
+        });
+        let pushes: Vec<u64> = (0..50).map(|_| push(id, &samples)).collect();
+        done.store(true, Ordering::Relaxed);
+        (pushes, discarding.join().unwrap())
+    });
+    for last in pushes {
+        let inside = discards.iter().find(|&&seq| seq > last - 16 && seq < last);
+        assert_eq!(inside, None, "inside the push ending at {last}");
+    }
+    block_on(doc.flush()).unwrap();
+}
