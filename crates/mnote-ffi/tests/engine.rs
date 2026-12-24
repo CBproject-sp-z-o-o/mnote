@@ -305,7 +305,7 @@ fn a_panic_poisons_one_document_only() {
 
     assert!(broken.debug_panic() > 0);
     wait_until("the report", || !events.poisoned.lock().unwrap().is_empty());
-    assert_eq!(events.poisoned.lock().unwrap()[0], "injected panic");
+    assert_eq!(events.poisoned.lock().unwrap()[0], "mnote test hook panic");
 
     assert_eq!(push(broken.id(), &[sample(0.0, 0.0, uptime(), Down)]), 0);
     assert_eq!(broken.undo(), 0);

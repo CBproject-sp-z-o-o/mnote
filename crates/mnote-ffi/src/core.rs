@@ -1,6 +1,7 @@
 //! The UniFFI objects.
 
 // Imports
+use crate::guard;
 use crate::session::{self, DocShared, MAX_COORDINATE, Session, Setup, doc_rect};
 use crate::types::*;
 use anyhow::Context;
@@ -98,6 +99,7 @@ fn header_version(data: &[u8]) -> anyhow::Result<String> {
     {
         return Ok(version.0.to_string());
     }
+    guard::check_rnote(data)?;
     let mut json = Vec::new();
     flate2::read::MultiGzDecoder::new(data).read_to_end(&mut json)?;
     Ok(serde_json::from_slice::<Header>(&json)?.version)
@@ -162,6 +164,18 @@ impl EngineCore {
         delegate: Option<Arc<dyn DocumentDelegate>>,
     ) -> Result<Arc<DocumentHandle>, MnoteError> {
         let config = parse_config(config_json)?;
+        let data = on_worker(move || {
+            match kind {
+                FileKind::Rnote => guard::check_rnote(&data)?,
+                FileKind::Xopp => guard::check_xopp(&data)?,
+            }
+            Ok(data)
+        })
+        .await
+        .map_err(|e| match e {
+            MnoteError::Failed { message } => MnoteError::Load { message },
+            other => other,
+        })?;
         let (snapshot, source_version) = match kind {
             FileKind::Rnote => {
                 let version = header_version(&data).map_err(load_error)?;
@@ -211,12 +225,6 @@ impl Drop for DocumentHandle {
 }
 
 impl DocumentHandle {
-    /// For the tests of the panic handling.
-    #[doc(hidden)]
-    pub fn debug_panic(&self) -> u64 {
-        self.shared.post(|_| panic!("injected panic"))
-    }
-
     fn post(&self, job: impl FnOnce(&mut Session) + Send + 'static) -> u64 {
         self.shared.post(job)
     }
@@ -314,6 +322,16 @@ fn paste_stroke_content(s: &mut Session, content: StrokeContent, position: Optio
     s.apply(flags);
 }
 
+/// Only in builds for testing, so that a host can test its recovery from a crash.
+#[cfg(feature = "test-hooks")]
+#[uniffi::export]
+impl DocumentHandle {
+    /// Panics on the engine thread, which poisons the document.
+    pub fn debug_panic(&self) -> u64 {
+        self.shared.post(|_| panic!("mnote test hook panic"))
+    }
+}
+
 #[uniffi::export]
 impl DocumentHandle {
     /// The id used by the C interface.
@@ -402,6 +420,7 @@ impl DocumentHandle {
         let position = options.position;
         match kind {
             ImportKind::Svg => {
+                guard::check_svg(&data).map_err(failed)?;
                 let rx = self
                     .query(move |s| {
                         let pos = import_position(s, position);
@@ -458,6 +477,7 @@ impl DocumentHandle {
                 self.query(move |s| paste_text(s, text, position)).await
             }
             ImportKind::StrokeContent => {
+                guard::check_stroke_content(&data).map_err(failed)?;
                 let content: StrokeContent = serde_json::from_slice(&data).map_err(failed)?;
                 self.query(move |s| paste_stroke_content(s, content, position))
                     .await

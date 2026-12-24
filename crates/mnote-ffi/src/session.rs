@@ -128,6 +128,8 @@ pub(crate) fn install_rayon_panic_handler() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let result = rayon::ThreadPoolBuilder::new()
+            // The parsers of files run here. Room to spare beyond what `guard` lets through.
+            .stack_size(8 << 20)
             .panic_handler(|panic| {
                 let message = format!("a background task failed: {}", panic_message(&*panic));
                 error!("{message}");

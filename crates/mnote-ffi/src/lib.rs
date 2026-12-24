@@ -11,6 +11,7 @@ compile_error!("mnote-ffi needs panic = \"unwind\"");
 pub mod capi;
 mod core;
 pub mod frame;
+mod guard;
 mod session;
 pub mod types;
 
