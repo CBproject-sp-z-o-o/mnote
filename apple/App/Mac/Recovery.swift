@@ -12,6 +12,8 @@
                 case .recover:
                     do {
                         try await recover(draft)
+                    } catch is CancellationError {
+                        // Declined: the draft stays.
                     } catch {
                         NSAlert(error: error).runModal()
                     }

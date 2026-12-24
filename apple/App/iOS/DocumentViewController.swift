@@ -163,11 +163,7 @@
                     ask(
                         .large(
                             url.deletingPathExtension().lastPathComponent, memory: memory,
-                            open: {
-                                self.perform {
-                                    try await self.show(url, recovering: draft, allowLarge: true)
-                                }
-                            }, cancel: {}))
+                            open: { self.showLarge(url, recovering: draft) }, cancel: {}))
                     throw CancellationError()
                 }
                 let alert = UIAlertController(
@@ -182,7 +178,16 @@
                 throw CocoaError(.fileReadCorruptFile)
             }
             if let draft {
-                try await new.recover(draft)
+                do { try await new.recover(draft) } catch
+                where LoadedDocument.memoryNeeded(error) != nil {
+                    // A large draft asks like a file; declined, it stays on disk.
+                    _ = await new.close()
+                    ask(
+                        .large(
+                            draft.info.name, memory: LoadedDocument.memoryNeeded(error)!,
+                            open: { self.showLarge(url, recovering: draft) }, cancel: {}))
+                    throw CancellationError()
+                }
             } else {
                 try new.makeSession()
                 try await lookForDrafts(of: new)
@@ -191,6 +196,10 @@
             document = new
             showEditor()
             return new
+        }
+
+        private func showLarge(_ url: URL, recovering draft: Draft?) {
+            perform { try await self.show(url, recovering: draft, allowLarge: true) }
         }
 
         /// On every open: changes of this file which never reached it come back. Those made from
@@ -205,8 +214,14 @@
                 switch RecoveryStep(draft: draft, disk: disk) {
                 case .redundant: store.remove(draft.id)
                 case .intoOriginal where document.session?.status.isUnchanged == true:
-                    try await document.recover(draft)
-                    document.session?.errorMessage = "Changes which were not saved are back."
+                    do {
+                        try await document.recover(draft)
+                        document.session?.errorMessage = "Changes which were not saved are back."
+                    } catch where LoadedDocument.memoryNeeded(error) != nil {
+                        // Too large to bring back unasked: a file of its own asks when opened.
+                        copies.append(
+                            try keepAsFile(draft).deletingPathExtension().lastPathComponent)
+                    }
                 case .intoOriginal, .asCopy:
                     copies.append(try keepAsFile(draft).deletingPathExtension().lastPathComponent)
                 }
@@ -382,6 +397,8 @@
                             if !shown { try await show(copy) }
                         }
                         shown = true
+                    } catch is CancellationError {
+                        // A question was asked instead; the draft stays until it is answered.
                     } catch {
                         mnoteDocument?.session?.errorMessage = error.localizedDescription
                     }

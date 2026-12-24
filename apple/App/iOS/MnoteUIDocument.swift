@@ -72,7 +72,7 @@
         /// Take over the content of a draft, as unsaved changes. Never over other unsaved content.
         @MainActor func recover(_ draft: Draft) async throws {
             let content = try await LoadedDocument.loadAsync(
-                data: draft.data, isRnote: true, allowLarge: true)
+                data: draft.data, isRnote: true, allowLarge: allowLarge.value)
             let disk = await fileData(fileURL)
             if let session, !session.status.isUnchanged { throw CocoaError(.featureUnsupported) }
             adopt(
