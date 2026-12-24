@@ -265,7 +265,7 @@ func renderPixels(_ renderer: CanvasRenderer, _ camera: CanvasCamera) throws -> 
         pen.mouseDown(with: event(.leftMouseDown))
         pen.mouseDown(with: event(.leftMouseDown))
         #expect(controller.isPenDown)
-        #expect(phases == [MnotePenPhase_Down.rawValue, MnotePenPhase_Cancel.rawValue, MnotePenPhase_Down.rawValue])
+        #expect(phases == [MnotePenPhase_Down.rawValue, MnotePenPhase_Up.rawValue, MnotePenPhase_Down.rawValue])
         pen.mouseUp(with: event(.leftMouseUp))
         pen.rightMouseDown(with: event(.rightMouseDown))
         pen.mouseDown(with: event(.leftMouseDown))
@@ -277,12 +277,43 @@ func renderPixels(_ renderer: CanvasRenderer, _ camera: CanvasCamera) throws -> 
         NSWindow.didResignKeyNotification, NSWindow.willBeginSheetNotification, NSWindow.willCloseNotification,
         NSApplication.didResignActiveNotification,
     ])
-    func losingTheWindowCancelsTheStroke(name: Notification.Name) {
+    func losingTheWindowEndsTheStrokeWithUp(name: Notification.Name) {
         pen.mouseDown(with: event(.leftMouseDown))
         let object: Any = name == NSApplication.didResignActiveNotification ? NSApplication.shared : window
         NotificationCenter.default.post(name: name, object: object)
         #expect(!controller.isPenDown)
-        #expect(phases.last == MnotePenPhase_Cancel.rawValue)
+        #expect(phases == [MnotePenPhase_Down.rawValue, MnotePenPhase_Up.rawValue])
+    }
+
+    /// Focus loss while hovering only ends the preview.
+    @Test(arguments: [NSWindow.didResignKeyNotification, NSWindow.willBeginSheetNotification])
+    func losingTheWindowWhileHoveringSendsNoCancel(name: Notification.Name) {
+        view.mouseMoved(with: event(.mouseMoved))
+        NotificationCenter.default.post(name: name, object: window)
+        #expect(!phases.contains(MnotePenPhase_Cancel.rawValue))
+        #expect(phases.last == MnotePenPhase_Up.rawValue)
+    }
+
+    @Test func closingTheViewMidStrokeKeepsTheInk() {
+        pen.mouseDown(with: event(.leftMouseDown))
+        view.removeFromSuperview()
+        #expect(phases == [MnotePenPhase_Down.rawValue, MnotePenPhase_Up.rawValue])
+    }
+
+    @Test func aViewAddedAgainStillListensForOptions() {
+        view.removeFromSuperview()
+        window.contentView!.addSubview(view)
+        #expect(controller.host === view)
+        #expect(controller.onOptionsChange != nil)
+    }
+
+    @Test func thePenLeavingProximityEndsTheHoverPreview() {
+        view.mouseMoved(with: event(.mouseMoved))
+        let leave = CGEvent(source: nil)!
+        leave.type = .tabletProximity
+        leave.setIntegerValueField(.tabletProximityEventEnterProximity, value: 0)
+        view.tabletProximity(with: NSEvent(cgEvent: leave)!)
+        #expect(phases == [MnotePenPhase_Hover.rawValue, MnotePenPhase_Up.rawValue])
     }
 
     @Test func barrelButtonWhileHoveringIsAShortcutOnly() {
@@ -316,7 +347,7 @@ func renderPixels(_ renderer: CanvasRenderer, _ camera: CanvasCamera) throws -> 
     @Test func leavingTheViewEndsHover() {
         view.mouseMoved(with: event(.mouseMoved))
         view.mouseExited(with: event(.mouseMoved))
-        #expect(phases == [MnotePenPhase_Hover.rawValue, MnotePenPhase_Cancel.rawValue])
+        #expect(phases == [MnotePenPhase_Hover.rawValue, MnotePenPhase_Up.rawValue])
     }
 }
 #endif

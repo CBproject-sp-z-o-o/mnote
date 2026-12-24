@@ -39,7 +39,7 @@
         override func makeBackingLayer() -> CALayer {
             let layer = CAMetalLayer()
             layer.pixelFormat = CanvasRenderer.colorPixelFormat
-            // A third drawable queues one frame more: at 60 Hz input took 2.8 refreshes at p95 with it, 1.5 without.
+            // For a composited window: at 60 Hz input took 2.8 refreshes at p95 with three, 1.5 with two.
             layer.maximumDrawableCount = 2
             // Blending happens on encoded values, the system converts to the display.
             layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
@@ -75,7 +75,7 @@
         private func release() {
             input.abort()
             guard controller.host === self else { return }
-            controller.cancelInput()
+            controller.endInput()
             controller.host = nil
             controller.onOptionsChange = nil
         }
@@ -99,8 +99,8 @@
                 detach()
                 return
             }
-            controller.host = self
-            updateSize()
+            // Again after a removal: the controller forgot the view.
+            connect()
             observeInterruptions()
             if link == nil {
                 // The view's display link, not CAMetalDisplayLink: measured at 60 Hz, that one aims three
@@ -111,12 +111,11 @@
                 self.link = link
             }
             if proximityMonitor == nil {
-                proximityMonitor = NSEvent.addLocalMonitorForEvents(matching: .tabletProximity) { event in
-                    Self.proximity(event)
+                proximityMonitor = NSEvent.addLocalMonitorForEvents(matching: .tabletProximity) { [weak self] event in
+                    self?.proximity(event)
                     return event
                 }
             }
-            updateHUD()
             setNeedsRender()
         }
 
@@ -175,7 +174,7 @@
 
         @objc private func interrupted() {
             input.abort()
-            controller.cancelInput()
+            controller.endInput()
         }
 
         // MARK: overlay
@@ -207,18 +206,19 @@
 
         // MARK: pointer
 
-        /// Not filtered by window: a pen leaving elsewhere must not leave the eraser on.
-        private static func proximity(_ event: NSEvent) {
-            erasing = event.isEnteringProximity && event.pointingDeviceType == .eraser
+        /// Which end of the pen is near is not filtered by window: the pen is one device, and leaving over
+        /// another window must not leave the eraser on. Ending the preview only does something in the
+        /// view which shows one.
+        private func proximity(_ event: NSEvent) {
+            Self.erasing = event.isEnteringProximity && event.pointingDeviceType == .eraser
+            if !event.isEnteringProximity { controller.endHover() }
         }
 
-        override func tabletProximity(with event: NSEvent) { Self.proximity(event) }
+        override func tabletProximity(with event: NSEvent) { proximity(event) }
 
         override func mouseMoved(with event: NSEvent) { hover(event) }
 
-        override func mouseExited(with event: NSEvent) {
-            if !controller.isPenDown { controller.cancelInput() }
-        }
+        override func mouseExited(with event: NSEvent) { controller.endHover() }
 
         private func hover(_ event: NSEvent) {
             guard !controller.isPenDown else { return }
@@ -281,6 +281,10 @@
             // compositor costs a whole frame. Full screen may be scanned out directly: sync there.
             let sync = window?.styleMask.contains(.fullScreen) == true
             if metalLayer.displaySyncEnabled != sync { metalLayer.displaySyncEnabled = sync }
+            // With the sync, two drawables are both taken until a refresh: the main thread waited in
+            // `nextDrawable` for one or two of them. Without it, a third only queues a frame more.
+            let drawables = sync ? 3 : 2
+            if metalLayer.maximumDrawableCount != drawables { metalLayer.maximumDrawableCount = drawables }
             controller.setDisplayRefresh(1 / Double(window?.screen?.maximumFramesPerSecond ?? 60))
             var drawable: (any CAMetalDrawable)?
             let result = controller.render(
@@ -338,7 +342,7 @@
                 // Another button while one is held does nothing. The primary one cannot be pressed twice:
                 // its release, or that of the other, got lost.
                 guard button == 0 else { return }
-                canvas.owner.cancelInput()
+                canvas.owner.endInput()
                 restore()
                 mode = nil
             }
@@ -376,10 +380,10 @@
             state = state == .possible ? .began : .changed
         }
 
-        /// Cancel whatever is going on, from outside of event handling.
+        /// End whatever is going on, from outside of event handling.
         func abort() {
             guard mode != nil else { return }
-            if mode == .draw { canvas?.owner.cancelInput() }
+            if mode == .draw { canvas?.owner.endInput() }
             mode = nil
             restore()
             isEnabled = false
@@ -404,7 +408,7 @@
                 if let event, !cancelled {
                     canvas.owner.input([canvas.sample(event, phase: MnotePenPhase_Up)])
                 } else {
-                    canvas.owner.cancelInput()
+                    canvas.owner.endInput()
                 }
             }
             self.mode = nil
@@ -419,7 +423,7 @@
         }
 
         override func reset() {
-            if mode == .draw { canvas?.owner.cancelInput() }
+            if mode == .draw { canvas?.owner.endInput() }
             mode = nil
             restore()
             super.reset()

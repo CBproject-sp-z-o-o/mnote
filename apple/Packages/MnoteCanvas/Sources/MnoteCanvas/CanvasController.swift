@@ -62,9 +62,11 @@ public final class CanvasController {
     private var queue = PenQueue()
     private var frameSequence: UInt64 = 0
     private var appliedCommand: UInt64 = 0
-    /// The last frame had a selection highlight: the pen moves the selection.
-    private var hasSelection = false
-    private var isDraggingSelection: Bool { hasSelection && queue.isDown }
+    /// Around the selection highlight of the last frame, in document coordinates.
+    private(set) var selectionBounds: CGRect?
+    /// The stroke in progress began on the selection, so the pen moves it.
+    private var downOnSelection = false
+    private var isDraggingSelection: Bool { downOnSelection && queue.isDown }
     private var animating = false
     /// Points per second.
     private var inertia: SIMD2<Double>?
@@ -121,6 +123,11 @@ public final class CanvasController {
         defer { signposter.endInterval("input", state) }
         if recording != nil { recording!.0.record(samples, start: recording!.start) }
         if samples.contains(where: { $0.phase == MnotePenPhase_Down.rawValue }) { inertia = nil }
+        if let down = samples.last(where: { $0.phase == MnotePenPhase_Down.rawValue }) {
+            takeFrame()
+            let at = camera.documentPoint([down.x, down.y])
+            downOnSelection = selectionBounds?.contains(CGPoint(x: at.x, y: at.y)) == true
+        }
         queue.append(samples)
         // Moving thousands of strokes takes the engine longer than the time between two samples, and
         // only the newest position counts: send it when the last one was applied, or with the frame.
@@ -151,10 +158,36 @@ public final class CanvasController {
 
     public var isPenDown: Bool { queue.isDown }
 
-    public func cancelInput() {
-        queue.cancel(time: CanvasClock.now())
+    /// End what the pen is doing and keep it: the stroke as far as it got, or the hover preview.
+    /// For every interruption, such as losing the window or the view going away.
+    public func endInput() {
+        queue.end(time: CanvasClock.now())
         flushInput()
         requestRender()
+    }
+
+    /// End the hover preview, not a stroke.
+    func endHover() {
+        if !queue.isDown { endInput() }
+    }
+
+    /// A finger stroke is given up: discarded if it was barely begun, see `PenQueue.isStray`, else
+    /// ended and kept. Also kept when the source cannot discard.
+    func giveUpFingerStroke(_ interruption: FingerInterruption) {
+        if queue.isStray(interruption, time: CanvasClock.now()) {
+            // Waiting samples of an earlier stroke stay ahead of the discard.
+            flushInput()
+            let discarded = queue.discard {
+                guard let sequence = source.canvasDiscard() else { return false }
+                lastPushed = sequence
+                return true
+            }
+            if discarded {
+                requestRender()
+                return
+            }
+        }
+        endInput()
     }
 
     public func startRecording() { recording = (PenRecording(), CanvasClock.now()) }
@@ -257,7 +290,7 @@ public final class CanvasController {
 
     private func adopt(_ view: MnoteFrameView) {
         frameSequence = view.seq
-        hasSelection = view.group_count > 0
+        selectionBounds = view.group_count > 0 ? Self.bounds(view) : nil
         appliedCommand = view.applied_command
         animating = view.animating
         limits = ScrollLimits(view: view)
@@ -281,6 +314,23 @@ public final class CanvasController {
         }
     }
 
+    /// Of the items beside the groups: the box of the selection and its handles.
+    private static func bounds(_ view: MnoteFrameView) -> CGRect? {
+        var bounds = CGRect.null
+        for element in UnsafeBufferPointer(start: view.path, count: view.path_count) {
+            let p = element.points
+            let points: [(Double, Double)] =
+                switch element.verb {
+                case MnotePathVerb_Move.rawValue, MnotePathVerb_Line.rawValue: [(p.0, p.1)]
+                case MnotePathVerb_Quad.rawValue: [(p.2, p.3)]
+                case MnotePathVerb_Cubic.rawValue: [(p.4, p.5)]
+                default: []
+                }
+            for (x, y) in points { bounds = bounds.union(CGRect(x: x, y: y, width: 0, height: 0)) }
+        }
+        return bounds.isNull ? nil : bounds
+    }
+
     struct RenderResult {
         var commandBuffer: (any MTLCommandBuffer)?
         /// Keep the display link running.
@@ -298,11 +348,12 @@ public final class CanvasController {
 
         // The drawable first: that can block, and the newest engine frame is wanted after it.
         let drawable = target()
+        statistics.drawableWait.add(CanvasClock.now() - start)
         takeFrame()
         // While drawing, the engine answers within a millisecond or so: waiting saves a whole frame.
         if queue.isDown, let newest = unshown.last?.sequence {
             // A dragged selection is what the user looks at, give the engine longer for it.
-            let deadline = start + (hasSelection ? 0.006 : 0.002)
+            let deadline = start + (downOnSelection ? 0.006 : 0.002)
             while appliedCommand < newest, CanvasClock.now() < deadline {
                 usleep(150)
                 takeFrame()

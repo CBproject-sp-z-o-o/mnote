@@ -14,6 +14,7 @@ import UniformTypeIdentifiers
 ///   --snapshot PATH write a PNG of the canvas
 ///   --out PATH      write the report there too
 ///   --quit          exit when done
+///   --fullscreen    (macOS) measure in a full screen window
 struct Arguments {
     let all = CommandLine.arguments
 
@@ -41,7 +42,7 @@ struct DemoApp: App {
             }
             .task { await model.run() }
             #if os(macOS)
-                .frame(width: 1200, height: 780)
+                .frame(minWidth: 1200, maxWidth: .infinity, minHeight: 780, maxHeight: .infinity)
             #endif
         }
     }
@@ -97,6 +98,17 @@ final class DemoModel {
                 }
             #endif
             while !controller.isReady { try await Task.sleep(for: .milliseconds(5)) }
+            #if os(macOS)
+                if arguments.has("--fullscreen"), let window = NSApplication.shared.windows.first {
+                    window.level = .normal
+                    window.collectionBehavior.insert(.fullScreenPrimary)
+                    NSApplication.shared.activate()
+                    window.makeKeyAndOrderFront(nil)
+                    window.toggleFullScreen(nil)
+                    try await Task.sleep(for: .seconds(3))
+                    log("full screen \(window.styleMask.contains(.fullScreen)) size \(window.frame.size)")
+                }
+            #endif
             log(String(format: "first frame %.0f ms after start", (CanvasClock.now() - started) * 1000))
             if let zoom = arguments.value("--zoom").flatMap(Double.init) {
                 controller.setZoom(zoom, anchor: .zero)

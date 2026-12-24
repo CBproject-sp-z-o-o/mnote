@@ -7,20 +7,27 @@ nonisolated final class FakeFrame: CanvasFrame, @unchecked Sendable {
     let view: MnoteFrameView
     func withView<R>(_ body: (MnoteFrameView) throws -> R) rethrows -> R { try withExtendedLifetime(self) { try body(view) } }
 
-    init(_ view: MnoteFrameView) { self.view = view }
+    /// Who holds the memory the view points into.
+    var owner: AnyObject?
+    init(_ view: MnoteFrameView, keeping owner: AnyObject? = nil) {
+        self.view = view
+        self.owner = owner
+    }
 }
 
 /// Takes input in pieces and records it.
 nonisolated final class FakeSource: CanvasSource, Sendable {
     struct State {
         var samples: [MnotePenSample] = []
+        /// How many samples each push took.
+        var calls: [Int] = []
+        var canDiscard = false
+        var discards = 0
         var cameras: [MnoteCamera] = []
         /// How many samples the next pushes take, then everything.
         var acceptance: [Int] = []
         var sequence: UInt64 = 0
         var frame: FakeFrame?
-        /// How long after its own time each sample arrived.
-        var lags: [Double] = []
     }
     let state = Mutex(State())
 
@@ -28,7 +35,7 @@ nonisolated final class FakeSource: CanvasSource, Sendable {
         state.withLock { s in
             let n = s.acceptance.isEmpty ? samples.count : min(s.acceptance.removeFirst(), samples.count)
             s.samples += samples.prefix(n)
-            s.lags += samples.prefix(n).map { CanvasClock.now() - $0.time_s }
+            s.calls.append(n)
             if n > 0 { s.sequence += 1 }
             return (n, s.sequence)
         }
@@ -38,6 +45,15 @@ nonisolated final class FakeSource: CanvasSource, Sendable {
         state.withLock {
             $0.cameras.append(camera)
             return UInt64($0.cameras.count)
+        }
+    }
+
+    func canvasDiscard() -> UInt64? {
+        state.withLock { s in
+            guard s.canDiscard else { return nil }
+            s.discards += 1
+            s.sequence += 1
+            return s.sequence
         }
     }
 

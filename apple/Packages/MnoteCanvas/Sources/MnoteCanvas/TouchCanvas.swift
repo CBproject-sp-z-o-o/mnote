@@ -92,7 +92,7 @@
         private func release() {
             stroke = nil
             guard controller.host === self else { return }
-            controller.cancelInput()
+            controller.endInput()
             controller.host = nil
             controller.onOptionsChange = nil
         }
@@ -109,23 +109,30 @@
             updateHUD()
         }
 
+        /// The app or the scene is going away: what was drawn is kept.
         @objc private func resigned() {
             stroke = nil
             fingers = []
-            controller.cancelInput()
+            fingersBusy = false
+            controller.endInput()
         }
 
         // MARK: display
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window == nil {
-                detach()
+            let center = NotificationCenter.default
+            let sceneEvents = [UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification]
+            for name in sceneEvents { center.removeObserver(self, name: name, object: nil) }
+            if let window {
+                // One scene of several can go inactive on its own.
+                for name in sceneEvents {
+                    center.addObserver(self, selector: #selector(resigned), name: name, object: window.windowScene)
+                }
+                // Again after a removal: the controller forgot the view.
+                connect()
             } else {
-                controller.host = self
-                updateSize()
-                updateHUD()
-                setNeedsRender()
+                detach()
             }
         }
 
@@ -277,13 +284,17 @@
                         fingersBusy = true
                         if stroke?.type == .direct {
                             stroke = nil
-                            controller.cancelInput()
+                            controller.giveUpFingerStroke(.secondFinger)
                         }
                         continue
                     }
                     if !controller.drawWithTouch || fingersBusy || stroke != nil { continue }
                 } else if touch.type == .pencil {
-                    if stroke != nil { controller.cancelInput() }
+                    if stroke?.type == .direct {
+                        controller.giveUpFingerStroke(.pencil)
+                    } else if stroke != nil {
+                        controller.endInput()
+                    }
                     restartGestures()
                 } else if touch.type == .indirectPointer {
                     // Alternate drag moves the view, the pan recognizer does that.
@@ -313,7 +324,13 @@
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
             if let stroke, touches.contains(stroke) {
                 self.stroke = nil
-                controller.cancelInput()
+                // System gestures take over fingers. The Pencil and the pointer only get here by
+                // interruptions, which keep the ink.
+                if stroke.type == .direct {
+                    controller.giveUpFingerStroke(.systemGesture)
+                } else {
+                    controller.endInput()
+                }
             }
             lifted(touches)
         }
@@ -384,7 +401,7 @@
             guard stroke == nil else { return }
             guard recognizer.state == .began || recognizer.state == .changed else {
                 // The pencil or pointer left: end the preview.
-                controller.cancelInput()
+                controller.endHover()
                 return
             }
             let at = recognizer.location(in: self)
