@@ -116,7 +116,7 @@ private enum Event: CaseIterable {
             }
         case .changedByOthers, .unreadable: await session.writeWasRefused(disk: disk)
         case .deleted: await session.fileDeleted()
-        case .keptAside: break
+        case .keptAside: break  // already unwrapped
         }
     }
 

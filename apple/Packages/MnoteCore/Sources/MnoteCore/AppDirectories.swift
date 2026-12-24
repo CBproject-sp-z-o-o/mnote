@@ -21,5 +21,7 @@ public enum AppDirectories {
             URL.documentsDirectory.appending(path: "Backups", directoryHint: .isDirectory)
         #endif
     }
+    /// Exchanges of files under way, see `SafeReplace`.
+    public static var pending: URL { support.appending(path: "Pending", directoryHint: .isDirectory) }
     public static var defaults: URL { support.appending(path: "NewDocumentDefaults.json") }
 }

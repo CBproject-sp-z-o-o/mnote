@@ -17,8 +17,14 @@ public final class DocumentSession {
     private var pendingPenStyle: (command: UInt64, style: PenStyle)?
     private var savedRevision: UInt64 = 0
     public private(set) var contentRevision: UInt64 = 0
-    /// Revision held by the draft on disk.
-    private var draftRevision: UInt64 = 0
+    /// Revision held by the draft on disk, nil while there is none which is worth having.
+    private var draftRevision: UInt64?
+    /// A draft which was asked for whatever the revisions say, and is not written yet.
+    private var owed = false
+    /// The content of the file which others wrote, as last noticed.
+    @ObservationIgnored private var foreign: String?
+    /// What `foreign` was when the question on screen was asked.
+    @ObservationIgnored private var asked: String??
 
     /// Another application wrote the file while we had ink of our own.
     public private(set) var conflict = false { didSet { updateGuard() } }
@@ -100,7 +106,8 @@ public final class DocumentSession {
         let base = state?.contentRevision ?? 0
         contentRevision = base
         savedRevision = base
-        draftRevision = base
+        draftRevision = nil
+        owed = false
         drafted = false
         firstDue = nil
         pendingPenStyle = nil
@@ -121,6 +128,8 @@ public final class DocumentSession {
         conflict = false
         isDeleted = false
         keptRevision = nil
+        foreign = nil
+        asked = nil
         writeGuard.base = fileURL == nil ? nil : savedData.map(contentHash)
         schedule.written()
         draftTimer?.cancel()
@@ -173,27 +182,43 @@ public final class DocumentSession {
     public func saved(
         _ data: Data, revision: UInt64, hash: String? = nil, from engine: AnyObject? = nil
     ) {
+        // Its revisions say nothing about the content there is now.
+        if let engine, engine !== (self.engine as AnyObject) { return }
         // A write which finished after a newer one.
         guard revision >= savedRevision else { return }
         savedData = data
-        isRecovered = false
-        isDeleted = false
         writeGuard.base = hash ?? contentHash(data)
-        savedRevision = max(savedRevision, revision)
+        savedRevision = revision
+        // A deletion or conflict found while the write ran stays, and so does its draft: what
+        // was written need not be in the file any more.
+        guard !isDeleted, !conflict else { return }
+        isRecovered = false
         if let kept = keptRevision, revision > kept { keptRevision = nil }
         // The save asked for by another writer: what it writes next may replace ours.
-        // A conflict found while the save ran stays, and so does its draft.
-        guard keptRevision == nil, !conflict else { return }
+        guard keptRevision == nil else { return }
         if revision >= contentRevision {
-            drafts.remove(draftID)
-            draftRevision = revision
+            removeDraft()
             schedule.written()
             draftTimer?.cancel()
         } else {
-            // What is on disk as a draft belongs to the previous file: write it anew.
-            draftRevision = revision
+            // A draft of no more than what was saved is of no use, and one with more belongs to
+            // the previous file: write it anew.
+            if draftRevision.map({ $0 <= revision }) ?? true { removeDraft() }
+            owed = true
             Task { await writeDraft() }
         }
+    }
+
+    private func removeDraft() {
+        drafts.remove(draftID)
+        draftRevision = nil
+        owed = false
+    }
+
+    /// Tell the user where a version is which could not stay in the file.
+    public func noteKeptCopy(_ url: URL) {
+        noticeFile = url
+        errorMessage = SafeReplace.keptMessage(url)
     }
 
     // MARK: Changes by others
@@ -221,6 +246,7 @@ public final class DocumentSession {
         let step = status.changeStep(
             disk: hash, base: base ?? writeGuard.base, kept: keptRevision != nil)
         if step == .conflict {
+            foreign = hash
             isDeleted = false
             conflict = true
             await writeDraft(force: true)
@@ -228,8 +254,29 @@ public final class DocumentSession {
         return step
     }
 
+    /// Before the content is replaced by what was opened. A file which holds something else than
+    /// we know is a conflict to ask about, not the new base.
+    public func mayRevert(disk: Data?) async -> Bool {
+        await settle()
+        guard let disk else {
+            await fileDeleted()
+            return false
+        }
+        let hash = await Task.detached { contentHash(disk) }.value
+        guard hash != writeGuard.base else { return true }
+        foreign = hash
+        isDeleted = false
+        conflict = true
+        await writeDraft(force: true)
+        return false
+    }
+
+    /// The user is being asked about the file as last noticed: the answer is about that content.
+    public func questionShown() { asked = .some(foreign) }
+
     /// A write was refused because the file holds something else than we know.
     public func writeWasRefused(disk: Data? = nil) async {
+        if let disk { foreign = contentHash(disk) }
         guard !conflict else { return }
         conflict = true
         await writeDraft(force: true)
@@ -243,13 +290,14 @@ public final class DocumentSession {
             isDirty || disk.map(contentHash) == writeGuard.base
         else { return }
         keptRevision = nil
-        if !isDirty { drafts.remove(draftID) }
+        if !isDirty { removeDraft() }
     }
 
     /// The file is gone. Nothing writes it again before the user says so.
     public func fileDeleted() async {
         guard !isDeleted else { return }
         isDeleted = true
+        foreign = nil
         await settle()
         // The content in memory may be the only copy, saved or not.
         markRecovered()
@@ -279,16 +327,24 @@ public final class DocumentSession {
         return true
     }
 
-    public func mayRevert(disk: Data?) async -> Bool { true }
 
-    public func questionShown() {}
 
     /// Keep Mine: the next save may replace `disk`.
+    /// - Returns: false if the file has content the question was not about; ask again.
     @discardableResult public func keepMine(over disk: Data?) -> Bool {
+        let hash = disk.map(contentHash)
+        if let asked, let hash, hash != asked, hash != writeGuard.base {
+            foreign = hash
+            self.asked = nil
+            isDeleted = false
+            conflict = true
+            return false
+        }
+        asked = nil
         isDeleted = false
         conflict = false
         keptRevision = nil
-        writeGuard.base = disk.map(contentHash)
+        writeGuard.base = hash
         markRecovered()
         return true
     }
@@ -298,7 +354,7 @@ public final class DocumentSession {
         isDeleted = false
         keptRevision = nil
         conflict = false
-        if !isDirty { drafts.remove(draftID) }
+        if !isDirty { removeDraft() }
     }
 
     /// The user chose to have none of the unsaved content.
@@ -310,7 +366,7 @@ public final class DocumentSession {
         draftTimer?.cancel()
         schedule.written()
         savedRevision = contentRevision
-        drafts.remove(draftID)
+        removeDraft()
     }
 
     /// The engine holds content which is in a draft but not in the file.
@@ -346,7 +402,9 @@ public final class DocumentSession {
         }
     }
 
-    public var needsDraft: Bool { isDirty && contentRevision > draftRevision }
+    public var needsDraft: Bool {
+        isDirty && (owed || draftRevision.map { contentRevision > $0 } ?? true)
+    }
 
     private var draftInfo: Draft.Info {
         Draft.Info(
@@ -366,7 +424,8 @@ public final class DocumentSession {
     /// Write the draft now if something is not in it yet. One write at a time, off the main thread.
     public func writeDraft(force: Bool = false) async {
         await draftWrite?.value
-        guard needsDraft || (force && isDirty) else { return }
+        if force, isDirty { owed = true }
+        guard needsDraft else { return }
         draftTimer?.cancel()
         schedule.written()
         let engine = engine
@@ -378,10 +437,14 @@ public final class DocumentSession {
                 let revision = try await Self.writeDraft(
                     engine: engine, info: info, to: drafts, newest: newest)
                 // A save or discard may have finished meanwhile.
-                if revision <= self.savedRevision, !self.isDirty, self.keptRevision == nil {
-                    drafts.remove(info.id)
+                let older =
+                    revision < self.savedRevision
+                    || revision == self.savedRevision && !self.isDirty
+                if older, self.keptRevision == nil, !self.conflict, !self.isDeleted {
+                    self.removeDraft()
                 } else {
                     self.draftRevision = revision
+                    self.owed = false
                     self.drafted = true
                 }
             } catch {
@@ -414,6 +477,7 @@ public final class DocumentSession {
         guard needsDraft else { return }
         draftRevision = try await Self.writeDraft(
             engine: engine, info: draftInfo, to: drafts, newest: newest)
+        owed = false
     }
 
     /// The document is closed: its draft, if any, is free to be recovered.
@@ -440,6 +504,7 @@ public final class DocumentSession {
         draftRevision = try blocking {
             try await Self.writeDraft(engine: engine, info: info, to: drafts, newest: newest)
         }
+        owed = false
     }
 
     private nonisolated static func writeDraft(
@@ -459,7 +524,10 @@ public final class DocumentSession {
     private func recover(_ message: String) async {
         isRecovering = true
         defer { isRecovering = false }
-        let draft = drafts.read(draftID)
+        await draftWrite?.value
+        // Only a draft written since the last save: one which the save could not remove is older
+        // than the file.
+        let draft = draftRevision == nil ? nil : drafts.read(draftID)
         guard let data = draft?.data ?? savedData else {
             errorMessage = "The document engine stopped and there is nothing to reopen. \(message)"
             return
@@ -468,8 +536,14 @@ public final class DocumentSession {
             let engine = try await reopen(data)
             let dirty = draft != nil
             attach(engine)
+            // What was written and not yet reported may be newer than what was reopened: a save
+            // must not replace it unasked.
+            writeGuard.base = fileURL == nil ? nil : draft.map(\.info.baseHash) ?? contentHash(data)
             // The draft holds content the file does not have.
-            if dirty { markRecovered() }
+            if dirty {
+                draftRevision = contentRevision
+                markRecovered()
+            }
             generation += 1
             errorMessage =
                 "The document engine stopped and the document was reopened from the last "

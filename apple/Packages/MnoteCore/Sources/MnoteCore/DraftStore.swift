@@ -57,7 +57,25 @@ public struct DraftStore: Sendable {
 
     public func read(_ id: UUID) -> Draft? { read(url(id)) }
 
+    /// Outside the drafts folder, which may be what cannot be written.
+    private var superseded: URL {
+        directory.deletingLastPathComponent()
+            .appending(path: "\(directory.lastPathComponent)-superseded", directoryHint: .isDirectory)
+    }
+
+    private func marker(_ draft: URL) -> URL {
+        superseded.appending(path: draft.deletingPathExtension().lastPathComponent)
+    }
+
+    /// Whether this very file is one which should have been removed.
+    private func isSuperseded(_ url: URL) -> Bool {
+        guard let mark = try? Data(contentsOf: marker(url)), let data = try? Data(contentsOf: url)
+        else { return false }
+        return mark == Data(contentHash(data).utf8)
+    }
+
     private func read(_ url: URL) -> Draft? {
+        if isSuperseded(url) { return nil }
         guard let data = try? Data(contentsOf: url), data.count > 4 else { return nil }
         let length = data.prefix(4).reversed().reduce(0) { $0 << 8 | Int($1) }
         guard length > 0, data.count > 4 + length,
@@ -82,7 +100,17 @@ public struct DraftStore: Sendable {
     /// Files which cannot be read are set aside, and only deleted after 30 days.
     public func quarantineUnreadable(now: Date = .now) {
         let unreadable = directory.appending(path: "Unreadable", directoryHint: .isDirectory)
-        for file in files(in: directory) where file.pathExtension == "draft" && read(file) == nil {
+        for file in files(in: directory) where file.pathExtension == "draft" && isSuperseded(file) {
+            try? FileManager.default.removeItem(at: file)
+        }
+        for mark in files(in: superseded) {
+            let draft = directory.appending(path: "\(mark.lastPathComponent).draft")
+            if !FileManager.default.fileExists(atPath: draft.path(percentEncoded: false)) {
+                try? FileManager.default.removeItem(at: mark)
+            }
+        }
+        for file in files(in: directory)
+        where file.pathExtension == "draft" && !isSuperseded(file) && read(file) == nil {
             let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent)
             // Another instance may be using it.
             if let id, claim(id) == nil { continue }
@@ -124,8 +152,12 @@ public struct DraftStore: Sendable {
             .sorted { $0.info.date > $1.info.date }
     }
 
+    /// A draft which cannot be removed is recorded as out of date, so that it is never used.
     public func remove(_ id: UUID) {
-        try? FileManager.default.removeItem(at: url(id))
+        let file = url(id)
+        try? FileManager.default.removeItem(at: file)
+        guard let data = try? Data(contentsOf: file) else { return }
+        try? AtomicFile.write(Data(contentHash(data).utf8), to: marker(file))
     }
 }
 
