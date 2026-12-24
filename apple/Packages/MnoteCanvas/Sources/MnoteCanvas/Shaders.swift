@@ -66,7 +66,9 @@ fragment float4 maskFragment(ImageVarying in [[stage_in]], texture2d<float> mask
 
 struct Segment {
     float2 a, b;                        // relative to the chunk's origin
-    float startExtension, endExtension; // half widths, negative for a round end
+    short2 before, after;               // directions of the neighbours
+    float miter_limit;
+    ushort start, end;                  // 0 flat, 1 round, 2 square, 3 miter, 4 bevel
     uint item;
 };
 
@@ -84,11 +86,27 @@ static float4 clip_space(float2 p, constant Transform &m) {
 
 struct SegmentVarying {
     float4 position [[position]];
-    float2 local;                        // pixels along the line from a, and across it
+    float2 local;                       // pixels along the line from a, and across it
     float length [[flat]];
     float half_width [[flat]];
-    float2 ends [[flat]];                // how far the flat ends reach, negative for round
+    float4 from [[flat]];               // the start: kind, sine and cosine of half the turn, outer side
+    float4 to [[flat]];                 // the same for the end
 };
+
+// How to draw one end, where the line turns from direction `u` into `v`.
+static float4 line_end(ushort kind, float2 u, float2 v, float limit) {
+    if (kind < 3) return float4(kind, 0, 1, 0);
+    float c = clamp(dot(u, v), -1.0, 1.0);
+    float sine = sqrt((1 - c) / 2), cosine = sqrt((1 + c) / 2);
+    if (kind == 3 && cosine * limit < 1) kind = 4;
+    return float4(kind, sine, cosine, -sign(u.x * v.y - u.y * v.x));
+}
+
+// How far an end reaches beyond its point.
+static float reach(float4 end, float h) {
+    if (end.x == 0) return 0;
+    return end.x == 3 ? h * end.y / end.z : h;
+}
 
 vertex SegmentVarying segmentVertex(uint v [[vertex_id]], uint i [[instance_id]],
                                     const device Segment *segments [[buffer(0)]],
@@ -102,17 +120,20 @@ vertex SegmentVarying segmentVertex(uint v [[vertex_id]], uint i [[instance_id]]
     float2 along = length_ > 0 ? d / length_ : float2(1, 0);
     float2 across = float2(-along.y, along.x);
     float h = widths[segment.item] * m.pixels;
-    float2 ends = float2(segment.startExtension < 0 ? -1.0 : segment.startExtension * h,
-                         segment.endExtension < 0 ? -1.0 : segment.endExtension * h);
-    // No pixel further than half a pixel outside has any coverage.
-    float2 pad = float2(segment.startExtension < 0 ? h : ends.x, segment.endExtension < 0 ? h : ends.y) + 0.5;
-    float2 corner = corners[v];
+    float2 before = m.x * float(segment.before.x) + m.y * float(segment.before.y);
+    float2 after = m.x * float(segment.after.x) + m.y * float(segment.after.y);
+    before = any(before != 0) ? normalize(before) : along;
+    after = any(after != 0) ? normalize(after) : along;
     SegmentVarying out;
+    out.from = line_end(segment.start, before, along, segment.miter_limit);
+    out.to = line_end(segment.end, along, after, segment.miter_limit);
+    // No pixel further than half a pixel outside has any coverage.
+    float2 pad = float2(reach(out.from, h), reach(out.to, h)) + 0.5;
+    float2 corner = corners[v];
     out.local = float2(mix(-pad.x, length_ + pad.y, corner.x), mix(-h - 0.5, h + 0.5, corner.y));
     out.position = clip_space(a + along * out.local.x + across * out.local.y, m);
     out.length = length_;
     out.half_width = h;
-    out.ends = ends;
     return out;
 }
 
@@ -121,17 +142,29 @@ static float across_line(float d, float h) {
     return saturate(min(d + 0.5, h) - max(d - 0.5, -h));
 }
 
+// This segment's half of a miter or bevel join, `u` beyond the point and `v` across.
+static float wedge(float4 end, float u, float v, float h) {
+    if (end.x < 3 || u <= -0.5) return 0;
+    float outer = end.w * v;
+    // Half a pixel over the middle of the join, which the other segment's half meets.
+    float inside = saturate(outer * end.y - u * end.z + 1) * saturate(outer + 0.5);
+    if (end.x == 4) inside *= saturate(h * end.z - (u * end.y + outer * end.z) + 0.5);
+    return inside;
+}
+
 fragment float4 segmentFragment(SegmentVarying in [[stage_in]]) {
     float u = in.local.x, v = in.local.y, h = in.half_width;
     float coverage;
-    if (u < 0 && in.ends.x < 0) {
+    if (u < 0 && in.from.x == 1) {
         coverage = across_line(length(float2(u, v)), h);
-    } else if (u > in.length && in.ends.y < 0) {
+    } else if (u > in.length && in.to.x == 1) {
         coverage = across_line(length(float2(u - in.length, v)), h);
     } else {
-        float from = in.ends.x < 0 ? -1e9 : -in.ends.x;
-        float to = in.ends.y < 0 ? 1e9 : in.length + in.ends.y;
-        coverage = across_line(v, h) * saturate(min(u + 0.5, to) - max(u - 0.5, from));
+        float from = in.from.x == 1 ? -1e9 : in.from.x == 2 ? -h : 0;
+        float to = in.to.x == 1 ? 1e9 : in.length + (in.to.x == 2 ? h : 0);
+        float along = saturate(min(u + 0.5, to) - max(u - 0.5, from));
+        along = max(along, max(wedge(in.from, -u, v, h), wedge(in.to, u - in.length, v, h)));
+        coverage = across_line(v, h) * along;
     }
     return float4(coverage);
 }

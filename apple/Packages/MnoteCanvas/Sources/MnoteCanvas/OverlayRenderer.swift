@@ -13,13 +13,19 @@ import simd
 /// A group (the highlight of a selection) is built once for its id and then only transformed by the
 /// shaders, so that dragging it costs nothing on the CPU.
 final class OverlayRenderer {
-    /// One line from `a` to `b`, relative to the chunk's origin.
+    /// One straight piece of a stroke. The shaders draw its ends as `End` says, joins with the
+    /// directions of the neighbours, so that they are right under any transform.
     nonisolated struct Segment {
         var a, b: SIMD2<Float>
-        /// How far the ends reach beyond the points in half widths, negative for a round end.
-        var startExtension, endExtension: Float
+        /// Directions of the segment before and after, normalized integers.
+        var before, after: SIMD2<Int16>
+        var miterLimit: Float
+        var start, end: UInt16
         var item: UInt32
     }
+
+    /// `flat` is a butt cap, and the side of a round join which the other segment draws.
+    nonisolated enum End: UInt16 { case flat, round, square, miter, bevel }
 
     /// A rectangle: a corner and its two edges.
     nonisolated struct Box {
@@ -641,34 +647,30 @@ final class OverlayRenderer {
                 let pattern = (0..<item.dash_len).map { view.dashes![item.dash_start + $0] }
                 paths = paths.flatMap { dashed($0, pattern, offset: item.dash_offset) }
             }
-            let cap: Float = item.cap == 1 ? -1 : item.cap == 2 ? 1 : 0
+            let cap: End = item.cap == 1 ? .round : item.cap == 2 ? .square : .flat
+            let join: End = item.join == 1 ? .round : item.join == 2 ? .bevel : .miter
             for path in paths {
                 let points = simplified(path.points, tolerance: tolerance)
                 let count = points.count - 1
                 guard count > 0 else { continue }
-                /// The extension of both segments meeting with directions `u` and `v`.
-                func join(_ u: SIMD2<Double>, _ v: SIMD2<Double>) -> Float {
-                    let lengths = simd_length(u) * simd_length(v)
-                    let cosine = lengths > 0 ? (simd_dot(u, v) / lengths).clamped(to: -1...1) : 1
-                    // tan of half the turn. 1 / cos of it is what the miter limit bounds.
-                    let half = acos(cosine) / 2
-                    if item.join == 0 && cos(half) * item.miter_limit >= 1 { return Float(tan(half)) }
-                    return -1
+                func direction(_ k: Int) -> SIMD2<Int16> {
+                    let d = points[k + 1] - points[k]
+                    let length = simd_length(d)
+                    guard length > 0 else { return .zero }
+                    let n: SIMD2<Double> = d * (32767.0 / length)
+                    return SIMD2<Int16>(Int16(n.x.rounded()), Int16(n.y.rounded()))
                 }
                 for k in 0..<count {
-                    let a = points[k], b = points[k + 1]
-                    var start =
-                        k > 0
-                        ? join(a - points[k - 1], b - a)
-                        : path.closed ? join(a - points[count - 1], b - a) : cap
-                    // A round join is drawn once, by the segment which ends in it.
-                    if start < 0, k > 0 || path.closed { start = 0 }
-                    let end =
-                        k < count - 1
-                        ? join(b - a, points[k + 2] - b)
-                        : path.closed ? join(b - a, points[1] - b) : cap
+                    let first = k == 0 && !path.closed, last = k == count - 1 && !path.closed
                     segments.append(
-                        Segment(a: local(a), b: local(b), startExtension: start, endExtension: end, item: UInt32(n)))
+                        Segment(
+                            a: local(points[k]), b: local(points[k + 1]),
+                            before: first ? .zero : direction((k + count - 1) % count),
+                            after: last ? .zero : direction((k + 1) % count),
+                            miterLimit: Float(item.miter_limit),
+                            // A round join is drawn once, by the segment which ends in it.
+                            start: (first ? cap : join == .round ? .flat : join).rawValue,
+                            end: (last ? cap : join).rawValue, item: UInt32(n)))
                 }
             }
         }

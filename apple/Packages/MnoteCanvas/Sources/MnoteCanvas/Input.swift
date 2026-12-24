@@ -10,6 +10,9 @@ public nonisolated struct PenQueue {
     public private(set) var pending: [MnotePenSample] = []
     public private(set) var isDown = false
     private var last: MnotePenSample?
+    /// Where and when the stroke in progress began, and how far it got from there.
+    private var began: MnotePenSample?
+    private var travel = 0.0
 
     public init() {}
 
@@ -21,12 +24,15 @@ public nonisolated struct PenQueue {
             switch MnotePenPhase(rawValue: sample.phase) {
             case MnotePenPhase_Down:
                 // A lost release must not merge two strokes.
-                if isDown, let last { pending.append(last.with(phase: MnotePenPhase_Cancel)) }
+                if isDown, let last { pending.append(last.with(phase: MnotePenPhase_Up)) }
                 isDown = true
+                began = sample
+                travel = 0
             case MnotePenPhase_Move:
                 if !isDown { sample.phase = MnotePenPhase_Hover.rawValue }
             case MnotePenPhase_Up:
-                if !isDown { continue }
+                // Also ends a hover preview.
+                if !isDown && !isHovering { continue }
                 isDown = false
             case MnotePenPhase_Cancel:
                 // Ends a stroke, or a hover preview.
@@ -36,6 +42,7 @@ public nonisolated struct PenQueue {
                 // Hovering while down cannot happen.
                 if isDown { continue }
             }
+            if isDown, let began { travel = max(travel, hypot(sample.x - began.x, sample.y - began.y)) }
             pending.append(sample)
             last = sample
         }
@@ -43,11 +50,35 @@ public nonisolated struct PenQueue {
 
     private var isHovering: Bool { last?.phase == MnotePenPhase_Hover.rawValue }
 
-    /// End a stroke in progress without committing it, or the hover preview.
-    public mutating func cancel(time: Double) {
+    /// End a stroke in progress where it is, keeping it, or the hover preview.
+    public mutating func end(time: Double) {
         guard isDown || isHovering, var sample = last else { return }
         sample.time_s = time
-        append([sample.with(phase: MnotePenPhase_Cancel)])
+        append([sample.with(phase: MnotePenPhase_Up)])
+    }
+
+    /// Drop the stroke in progress as if it had never begun. `takeBack` is asked to do that when the
+    /// engine already has its start. Returns false if there is no stroke, or `takeBack` could not.
+    @discardableResult
+    public mutating func discard(takeBack: () -> Bool) -> Bool {
+        guard isDown else { return false }
+        if let start = pending.lastIndex(where: { $0.phase == MnotePenPhase_Down.rawValue }) {
+            pending.removeSubrange(start...)
+        } else {
+            guard takeBack() else { return false }
+            pending.removeAll()
+        }
+        isDown = false
+        last = nil
+        return true
+    }
+
+    /// A finger which barely moved was probably not meant to draw: it is the start of a two finger
+    /// gesture, of a system gesture, or a palm. A palm stays however long, so the age does not count
+    /// when the Pencil arrives.
+    public func isStray(_ interruption: FingerInterruption, time: Double) -> Bool {
+        guard isDown, let began, travel < 50 else { return false }
+        return interruption == .pencil || time - began.time_s < 0.5
     }
 
     /// Keep only the newest of the moves at the end.
@@ -83,6 +114,11 @@ public nonisolated struct PenQueue {
     }
 }
 
+
+/// Why a finger stroke is given up.
+public nonisolated enum FingerInterruption: Sendable {
+    case secondFinger, pencil, systemGesture
+}
 
 nonisolated extension MnotePenSample {
     public init(
@@ -156,20 +192,28 @@ public nonisolated struct PenRecording: Codable, Sendable {
 
 /// Replays a recording through the same entry point as real events, at its original pace.
 public enum EventReplayer {
-    /// Each sample is delivered at its own time, as an event would be.
-    public static func replay(_ recording: PenRecording, into controller: CanvasController) async {
-        let samples = recording.samples(startingAt: CanvasClock.now())
+    /// Each sample is delivered at its own time, as an event would be. Tests bring their own clock.
+    public static func replay(
+        _ recording: PenRecording, into controller: CanvasController,
+        now: () -> Double = { CanvasClock.now() },
+        sleep: (Double) async -> Void = { try? await Task.sleep(for: .seconds($0), tolerance: .zero) },
+        delivering: ([MnotePenSample]) -> Void = { _ in }
+    ) async {
+        let samples = recording.samples(startingAt: now())
         var i = 0
         while i < samples.count, !Task.isCancelled {
-            let wait = samples[i].time_s - CanvasClock.now()
-            if wait > 0 { try? await Task.sleep(for: .seconds(wait), tolerance: .zero) }
+            let wait = samples[i].time_s - now()
+            if wait > 0 { await sleep(wait) }
             var batch: [MnotePenSample] = []
-            let now = CanvasClock.now()
-            while i < samples.count, samples[i].time_s <= now {
+            let due = now()
+            while i < samples.count, samples[i].time_s <= due {
                 batch.append(samples[i])
                 i += 1
             }
-            if !batch.isEmpty { controller.input(batch) }
+            if !batch.isEmpty {
+                delivering(batch)
+                controller.input(batch)
+            }
         }
     }
 }

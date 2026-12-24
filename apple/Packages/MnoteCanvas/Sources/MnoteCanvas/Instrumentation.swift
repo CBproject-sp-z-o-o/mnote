@@ -27,6 +27,8 @@ public struct CanvasStatistics: Sendable {
     public var interval = Series()
     /// From the timestamp of a sample to the presentation of the frame showing it.
     public var inputToPresent = Series()
+    /// How long `nextDrawable` held the main thread.
+    public var drawableWait = Series()
     public var textureBytes = 0
     public var frames = 0
     public var displayRefresh: Double
@@ -43,6 +45,7 @@ public struct CanvasStatistics: Sendable {
             cpu \(ms(cpu))
             gpu \(ms(gpu))
             interval \(ms(interval))
+            drawable wait \(ms(drawableWait))
             input-to-present \(ms(inputToPresent)) = \(String(format: "%.2f", latency / displayRefresh)) refreshes at p95
             textures \(textureBytes >> 20) MB, frames \(frames), refresh \(String(format: "%.0f", 1 / displayRefresh)) Hz
             """
