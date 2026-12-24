@@ -319,20 +319,24 @@ test_closing() {
 test_drafts() {
     two_files
     # Two drafts of one file: recovering keeps both.
-    launch "open g/a.rnote; draw 1; sleep 5; drafts; sleep 100"
-    wait_for '^@ drafts'
-    kill_app
-    launch "open g/a.rnote; draw 3; sleep 5; drafts; sleep 100"
-    wait_for '^@ drafts'
-    kill_app
     if [ "$mode" = mac ]; then
+        launch "open g/a.rnote; draw 1; sleep 5; drafts; sleep 100"
+        wait_for '^@ drafts'
+        kill_app
+        launch "open g/a.rnote; draw 3; sleep 5; drafts; sleep 100"
+        wait_for '^@ drafts'
+        kill_app
         run "all; windows; drafts" -mnoteRecover yes
         check "two drafts of one file: the first is back" has '^@ all strokes=2 '
         check "and the second" has '^@ all strokes=4 '
     else
-        run "report; drafts" -mnoteRecover yes
-        run "drafts" >/dev/null
-        check "two drafts of one file: none lost" has ':2'
+        # Opening restores a draft, so only two windows at once can leave two.
+        launch "open g/a.rnote; second open g/a.rnote; draw 1; second draw 3; sleep 5; drafts; sleep 100"
+        wait_for '^@ drafts'
+        kill_app
+        run "report; strokes g/a.rnote; strokes ../Documents/a (recovered).rnote; drafts" -mnoteRecover yes
+        check "two drafts of one file: the one of 2 strokes is kept" has '(strokes=2 |rnote 2$|:2")'
+        check "and the one of 4" has '(strokes=4 |rnote 4$|:4")'
     fi
     two_files
     launch "open g/a.rnote; draw 2; sleep 5; drafts; sleep 100"

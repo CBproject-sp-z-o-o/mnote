@@ -13,6 +13,8 @@
         nonisolated private let loaded = Box<LoadedDocument?>(nil)
         nonisolated private let guardBox = Box<WriteGuard?>(nil)
         nonisolated private let refused = Box(false)
+        /// Why the file could not be read.
+        nonisolated let readFailure = Box<String?>(nil)
         @MainActor private var checking: Task<Void, Never>?
         /// Asked to show the conflict choice.
         @MainActor var onConflict: (() -> Void)?
@@ -29,8 +31,15 @@
                 readingItemAt: url, options: .withoutChanges, error: &coordinationError
             ) { url in result = Result { try Data(contentsOf: url) } }
             if let coordinationError { throw coordinationError }
-            loaded.value = try LoadedDocument.load(
-                data: try result.get(), isRnote: url.pathExtension.lowercased() != "xopp")
+            do {
+                loaded.value = try LoadedDocument.load(
+                    data: try result.get(), isRnote: url.pathExtension.lowercased() != "xopp")
+            } catch {
+                readFailure.value = [
+                    error.localizedDescription, (error as NSError).localizedRecoverySuggestion,
+                ].compactMap { $0 }.joined(separator: " ")
+                throw error
+            }
         }
 
         /// After `open` succeeded.

@@ -48,12 +48,15 @@ nonisolated struct LoadedDocument: Sendable {
     }
 
     private static func unreadable(_ error: any Error) -> CocoaError {
-        CocoaError(
+        // What the engine found: too large, damaged, and so on.
+        var detail = ""
+        if case MnoteError.Load(let message) = error { detail = "\n\nDetails: \(message)" }
+        return CocoaError(
             .fileReadCorruptFile,
             userInfo: [
                 NSLocalizedDescriptionKey:
                     "The document could not be opened. It may be damaged or not an rnote file.",
-                NSLocalizedRecoverySuggestionErrorKey: "Nothing was changed.",
+                NSLocalizedRecoverySuggestionErrorKey: "Nothing was changed." + detail,
                 NSUnderlyingErrorKey: error,
             ])
     }

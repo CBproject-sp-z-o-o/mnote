@@ -157,9 +157,12 @@
             guard await new.open() else {
                 let alert = UIAlertController(
                     title: "The document could not be opened",
-                    message: "It may be damaged or not an rnote file. Nothing was changed.",
+                    message: new.readFailure.value ?? "Nothing was changed.",
                     preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
+                #if DEBUG
+                    Testing.lastError = alert.message
+                #endif
                 top.present(alert, animated: true)
                 throw CocoaError(.fileReadCorruptFile)
             }
