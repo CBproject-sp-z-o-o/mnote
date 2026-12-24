@@ -13,10 +13,16 @@ repo=$(cd "$(dirname "$0")/../../.." && pwd)
 fixture=$repo/misc/file-tests/v0-14-2-test.rnote
 work=$(mktemp -d "${TMPDIR:-/tmp}/mnote-gate.XXXXXX")
 out=$work/out
+stdout_path=$out
+if [ "$mode" = sim ]; then
+    # simctl resolves --stdout below the device's data folder.
+    out=$HOME/Library/Developer/CoreSimulator/Devices/$target/data$stdout_path
+    mkdir -p "$(dirname "$out")"
+fi
 failures=0
 pid=
 
-trap 'kill_app; rm -rf "$work"' EXIT
+trap 'kill_app; rm -rf "$work" "$(dirname "$out")"' EXIT
 
 # launch "<commands>" [args...]: start the app, output goes to $out. $stdin is fed to the app.
 launch() {
@@ -29,7 +35,7 @@ launch() {
         "$target/Contents/MacOS/mnote" -mnoteScript "$commands" "$@" <"${stdin:-/dev/null}" >"$out" 2>"$work/err" &
         pid=$!
     else
-        xcrun simctl launch --terminate-running-process --stdout="$out" "$target" $bundle \
+        xcrun simctl launch --terminate-running-process --stdout="$stdout_path" "$target" $bundle \
             -mnoteScript "$commands" "$@" >/dev/null
         pid=
     fi
@@ -186,6 +192,7 @@ test_older_file() {
     fresh
     put "$fixture" g/old.rnote
     run "open g/old.rnote; draw 1; sleep 1; choose copy g/copy.rnote; report; hash g"
+    check "the window moves on to the copy, unlocked" has 'report .*locked=false'
     check "save a copy leaves the original" [ "$(hash_of old.rnote)" = "$original" ]
     check "and writes the copy" has ' copy.rnote$'
 }

@@ -55,7 +55,7 @@
         func scriptScreenshot(_ url: URL) throws { throw CocoaError(.featureUnsupported) }
 
         func scriptChoose(_ choice: SaveChoice, copy: URL?) async throws {
-            try await need().resolve(choice, copyURL: copy)
+            try await controller.resolve(choice, copyURL: copy)
         }
     }
 #endif

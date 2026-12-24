@@ -46,27 +46,37 @@
             NotificationCenter.default.addObserver(
                 self, selector: #selector(becameActive),
                 name: UIApplication.didBecomeActiveNotification, object: nil)
+            Task { await start() }
         }
 
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
+        /// Not from `viewDidAppear`: the launch view covers this controller, which then never
+        /// appears by itself.
+        private func start() async {
+            while view.window == nil {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
             guard !Self.offeredRecovery else { return }
             Self.offeredRecovery = true
-            Task {
-                await offerRecovery()
-                #if DEBUG
-                    if Testing.argument != nil {
-                        Testing.run(PhoneScriptHost(controller: self))
-                    } else if let name = UserDefaults.standard.string(forKey: "mnoteOpen") {
-                        // For XCUITest, which cannot drive the system browser reliably.
-                        let url = URL.documentsDirectory.appending(path: name)
-                        if !FileManager.default.fileExists(atPath: url.path) {
-                            try? await Self.createDocument(at: url)
-                        }
-                        _ = try? await show(url)
+            await offerRecovery()
+            #if DEBUG
+                if Testing.argument != nil {
+                    Testing.run(PhoneScriptHost(controller: self))
+                } else if let name = UserDefaults.standard.string(forKey: "mnoteOpen") {
+                    // For XCUITest, which cannot drive the system browser reliably.
+                    let url = URL.documentsDirectory.appending(path: name)
+                    if !FileManager.default.fileExists(atPath: url.path) {
+                        try? await Self.createDocument(at: url)
                     }
-                #endif
-            }
+                    _ = try? await show(url)
+                }
+            #endif
+        }
+
+        /// Where an alert can be presented: above the launch view, if it is up.
+        private var top: UIViewController {
+            var controller: UIViewController = view.window?.rootViewController ?? self
+            while let presented = controller.presentedViewController { controller = presented }
+            return controller
         }
 
         @objc private func becameActive() {
@@ -99,7 +109,7 @@
                     message: "It may be damaged or not an rnote file. Nothing was changed.",
                     preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
-                present(alert, animated: true)
+                top.present(alert, animated: true)
                 throw CocoaError(.fileReadCorruptFile)
             }
             if let draft {
@@ -168,7 +178,7 @@
                     alert.addAction(
                         UIAlertAction(title: "Save a Copy", style: .default) { _ in
                             self.perform {
-                                try await document.resolve(.saveCopy, copyURL: self.copyURL())
+                                try await self.resolve(.saveCopy, copyURL: self.copyURL())
                             }
                         })
                 // M3: the 0.14 export makes this an option.
@@ -176,7 +186,14 @@
                 }
             }
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-            present(alert, animated: true)
+            top.present(alert, animated: true)
+        }
+
+        /// Carry out the choice for an older file. After "Save a Copy" the window shows the copy.
+        func resolve(_ choice: SaveChoice, copyURL: URL?) async throws {
+            guard let document = mnoteDocument else { return }
+            try await document.resolve(choice, copyURL: copyURL)
+            if choice == .saveCopy, let copyURL { try await show(copyURL) }
         }
 
         private func olderTitle(_ origin: FileOrigin) -> String {
@@ -205,7 +222,7 @@
                         await document.keptAsCopy()
                     }
                 })
-            present(alert, animated: true)
+            top.present(alert, animated: true)
         }
 
         /// A free name in the app's own documents.
@@ -271,7 +288,7 @@
                     UIAlertAction(title: "Discard", style: .destructive) { _ in
                         continuation.resume(returning: .discard)
                     })
-                present(alert, animated: true)
+                top.present(alert, animated: true)
             }
         }
 
