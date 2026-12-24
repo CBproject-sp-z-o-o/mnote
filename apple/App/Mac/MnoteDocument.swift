@@ -21,6 +21,10 @@
         }
         private var loading: Task<Void, any Error>?
         private var checking: Task<Void, Never>?
+        /// The last of the queued writes of the file.
+        private var writing: Task<Void, Never>?
+        /// How many writes of the file have begun.
+        private var writes = 0
 
         // Read by the nonisolated read and write callbacks.
         nonisolated private let engineBox = Box<EngineDocument?>(nil)
@@ -214,14 +218,38 @@
             completionHandler: @escaping ((any Error)?) -> Void
         ) {
             let isNewFile = url.standardizedFileURL != fileURL?.standardizedFileURL
+            if !isNewFile, fileType == DocumentTypes.rnote,
+                saveOperation == .saveOperation || saveOperation == .autosaveInPlaceOperation,
+                InPlaceWrite.allowed(url)
+            {
+                // Writes queue behind each other. Not `performAsynchronousFileAccess`: AppKit's
+                // autosave calls this while it holds file access already.
+                performActivity(withSynchronousWaiting: false) { activityDone in
+                    nonisolated(unsafe) let activityDone = activityDone
+                    MainActor.assumeIsolated {
+                        let previous = self.writing
+                        self.writing = Task {
+                            await previous?.value
+                            let error = await self.writeInPlace(url, saveOperation)
+                            activityDone()
+                            completionHandler(error)
+                            if (error as? CocoaError)?.code == .userCancelled {
+                                await self.writeWasRefused()
+                            }
+                        }
+                    }
+                }
+                return
+            }
             refused.value = false
             super.save(to: url, ofType: typeName, for: saveOperation) { [weak self] error in
                 MainActor.assumeIsolated {
                     guard let self else { return completionHandler(error) }
                     if error == nil, saveOperation != .saveToOperation,
-                        saveOperation != .autosaveElsewhereOperation
+                        saveOperation != .autosaveElsewhereOperation,
+                        let result = self.written.value
                     {
-                        self.didSave(toNewFile: isNewFile)
+                        self.didSave(result, toNewFile: isNewFile)
                     } else if self.refused.value, self.session?.gate.isLocked == false {
                         // Someone else's content is in the file.
                         Task { await self.writeWasRefused() }
@@ -231,21 +259,44 @@
             }
         }
 
-        private func didSave(toNewFile: Bool) {
-            guard let session, let result = written.value else { return }
+        private func writeInPlace(
+            _ url: URL, _ operation: NSDocument.SaveOperationType
+        ) async -> (any Error)? {
+            guard let session, let engine = engineBox.value else {
+                return CocoaError(.fileWriteUnknown)
+            }
+            writes += 1
+            let changes = changeCountToken(for: operation)
+            do {
+                guard
+                    let done = try await InPlaceWrite.replace(
+                        url, engine: engine, writeGuard: session.writeGuard, presenter: self,
+                        keepVersion: operation == .saveOperation)
+                else { return CocoaError(.userCancelled) }
+                fileModificationDate = done.modified
+                updateChangeCount(withToken: changes, for: operation)
+                didSave(done.saved, hash: done.hash, toNewFile: false)
+                return nil
+            } catch {
+                return error
+            }
+        }
+
+        private func didSave(_ result: SaveResult, hash: String? = nil, toNewFile: Bool) {
+            guard let session else { return }
             // The content now lives in a file of the current format.
             if toNewFile {
                 session.release()
                 session.gate = SaveGate()
             }
-            session.saved(result.data, revision: result.contentRevision)
+            session.saved(result.data, revision: result.contentRevision, hash: hash)
             session.refresh()
             // Drawn while the save ran.
             if session.isDirty { updateChangeCount(.changeDone) }
         }
 
         private func writeWasRefused() async {
-            guard let session, !session.conflict else { return }
+            guard let session, !session.conflict, !session.gate.isLocked else { return }
             await session.writeWasRefused()
             askAboutConflict()
         }
@@ -549,20 +600,19 @@
             Task { @MainActor in await self.checkExternalChange() }
         }
 
-        // A writer asks for our changes before it replaces or merges the file: keep them first.
+        // A writer asks for our changes before it replaces or merges the file, or a reader for the
+        // current content: keep a draft, then write. Not `super`, which queues behind our own
+        // writes while they may be waiting for that very writer.
         override nonisolated func savePresentedItemChanges(
             completionHandler: @escaping @Sendable ((any Error)?) -> Void
         ) {
             Task { @MainActor in
                 await self.session?.keepBeforeYielding()
-                self.superSavePresentedItemChanges(completionHandler)
+                guard let url = self.fileURL, self.fileType == DocumentTypes.rnote,
+                    self.session?.status.mayAutosave == true, InPlaceWrite.allowed(url)
+                else { return completionHandler(nil) }
+                completionHandler(await self.writeInPlace(url, .autosaveInPlaceOperation))
             }
-        }
-
-        private func superSavePresentedItemChanges(
-            _ completionHandler: @escaping @Sendable ((any Error)?) -> Void
-        ) {
-            super.savePresentedItemChanges(completionHandler: completionHandler)
         }
 
         /// Looks at the file; asks if both sides changed. One look at a time.
@@ -577,11 +627,21 @@
         }
 
         private func lookAtFile() async {
-            guard let fileURL, let session, loading == nil || unread.value == nil,
-                let data = await fileData(fileURL)
-            else { return }
+            guard let fileURL, let session, loading == nil || unread.value == nil else { return }
             let wasConflict = session.conflict
-            switch await session.fileChanged(disk: data) {
+            var data = Data()
+            var base: String?
+            // Not while a write of our own is replacing the file.
+            var writesBefore: Int
+            repeat {
+                await writing?.value
+                writesBefore = writes
+                base = session.writeGuard.base
+                guard let seen = await fileData(fileURL) else { return }
+                data = seen
+            } while writesBefore != writes
+            let step = await session.fileChanged(disk: data, base: base)
+            switch step {
             case .ignore:
                 if session.writeGuard.base == contentHash(data) { adoptModificationDate() }
             case .reload:

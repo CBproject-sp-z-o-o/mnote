@@ -163,11 +163,12 @@ public final class DocumentSession {
     }
 
     /// The content now in the file.
-    public func saved(_ data: Data, revision: UInt64) {
+    /// - Parameter hash: of `data`, if the writer computed it off the main thread already.
+    public func saved(_ data: Data, revision: UInt64, hash: String? = nil) {
         savedData = data
         isRecovered = false
         conflict = false
-        writeGuard.base = contentHash(data)
+        writeGuard.base = hash ?? contentHash(data)
         savedRevision = max(savedRevision, revision)
         if let kept = keptRevision, revision > kept { keptRevision = nil }
         // The save asked for by another writer: what it writes next may replace ours.
@@ -195,10 +196,12 @@ public final class DocumentSession {
     }
 
     /// The content now on disk. After `.reload` the shell loads it and calls `replace`.
-    public func fileChanged(disk: Data) async -> ChangeStep {
+    /// - Parameter base: what was known about the file when `disk` was read, if a write of our own
+    ///   can have happened since.
+    public func fileChanged(disk: Data, base: String? = nil) async -> ChangeStep {
         await settle()
         let step = status.changeStep(
-            disk: contentHash(disk), base: writeGuard.base, kept: keptRevision != nil)
+            disk: contentHash(disk), base: base ?? writeGuard.base, kept: keptRevision != nil)
         if step == .conflict {
             conflict = true
             await writeDraft(force: true)
