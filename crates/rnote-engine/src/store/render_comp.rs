@@ -313,8 +313,7 @@ impl StrokeStore {
 
         // Trashed strokes stay in the tree, so they have to be filtered out.
         let keys: HashSet<StrokeKey> = self
-            .key_tree
-            .keys_intersecting_bounds(viewport_extended)
+            .keys_approx_intersecting_bounds(viewport_extended)
             .into_iter()
             .filter(|&key| !self.trashed(key).unwrap_or(false))
             .collect();
@@ -329,6 +328,9 @@ impl StrokeStore {
         for key in keys {
             if let Some(stroke) = self.stroke_components.get(key)
                 && let Some(render_comp) = self.render_components.get_mut(key)
+                // Strokes being dragged are not rendered, their images are moved along. A
+                // rendering would be outdated with the next move.
+                && !self.key_tree.is_floating(key)
             {
                 // only check if rerendering is not forced
                 if !force_regenerate {

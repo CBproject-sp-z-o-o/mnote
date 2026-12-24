@@ -52,6 +52,54 @@ impl Default for Pen {
     }
 }
 
+/// The state of a pen at the start of a pen input, to discard it.
+pub(crate) enum PenCheckpoint {
+    Brush,
+    Shaper(shaper::ShaperCheckpoint),
+    Typewriter(Box<typewriter::TypewriterCheckpoint>),
+    Eraser(Eraser),
+    Selector(Box<selector::SelectorCheckpoint>),
+    Tools,
+}
+
+impl std::fmt::Debug for PenCheckpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PenCheckpoint")
+    }
+}
+
+impl Pen {
+    pub(crate) fn checkpoint(&self) -> PenCheckpoint {
+        match self {
+            Pen::Brush(_) => PenCheckpoint::Brush,
+            Pen::Shaper(shaper) => PenCheckpoint::Shaper(shaper.checkpoint()),
+            Pen::Typewriter(typewriter) => {
+                PenCheckpoint::Typewriter(Box::new(typewriter.checkpoint()))
+            }
+            Pen::Eraser(eraser) => PenCheckpoint::Eraser(eraser.clone()),
+            Pen::Selector(selector) => PenCheckpoint::Selector(Box::new(selector.checkpoint())),
+            Pen::Tools(_) => PenCheckpoint::Tools,
+        }
+    }
+
+    /// Return to the checkpoint. The store is restored by the caller.
+    pub(crate) fn restore(&mut self, checkpoint: PenCheckpoint) {
+        match (self, checkpoint) {
+            (Pen::Brush(brush), PenCheckpoint::Brush) => *brush = Brush::default(),
+            (Pen::Shaper(shaper), PenCheckpoint::Shaper(checkpoint)) => shaper.restore(checkpoint),
+            (Pen::Typewriter(typewriter), PenCheckpoint::Typewriter(checkpoint)) => {
+                typewriter.restore(*checkpoint)
+            }
+            (Pen::Eraser(eraser), PenCheckpoint::Eraser(checkpoint)) => *eraser = checkpoint,
+            (Pen::Selector(selector), PenCheckpoint::Selector(checkpoint)) => {
+                selector.restore(*checkpoint)
+            }
+            (Pen::Tools(tools), PenCheckpoint::Tools) => tools.discard_input(),
+            _ => {}
+        }
+    }
+}
+
 impl PenBehaviour for Pen {
     fn init(&mut self, engine_view: &EngineView) -> WidgetFlags {
         match self {

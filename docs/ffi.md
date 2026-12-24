@@ -76,6 +76,12 @@ use it yet. Modifier bits: shift 1, ctrl 2 (send Command as ctrl), alt 4.
 Pen buttons and other shortcuts: `handle.shortcut(key:)`. Keys: `handle.key(key:modifiers:)`.
 Committed text: `handle.text(text:)`. Marked (IME) text is not supported yet.
 
+`mnote_pen_discard` (`document.discardCurrentInput()`) removes what the pen has done since its last
+down, for a palm or finger stroke when the Pencil arrives or a second finger lands. Nothing is added
+to the undo history. It is queued with the samples: those pushed before it belong to the discarded
+input, so push none of that touch afterwards, a later move would start a new stroke. Push from one
+thread, so that the order is the one you mean. With no input in progress it does nothing.
+
 ## Camera
 
 The host owns pan and zoom: transform the last frame on the GPU at once, then call
@@ -161,12 +167,11 @@ Measured peak footprint (Mac, text pages), loading only / open and scroll throug
 
 | document | decompressed | load | scroll | save |
 |---|---|---|---|---|
-| 100 bitmap A4 pages | 0.77 GB | 0.68 GB (was 1.53) | 0.75 GB | 2.3 GB |
-| 200 bitmap A4 pages | 1.54 GB | 1.32 GB (was 3.0) | 1.40 GB | 4.5 GB |
-| 200 vector A4 pages | 0.40 GB | 0.54 GB (was 0.89) | 0.68 GB | 1.35 GB |
+| 100 bitmap A4 pages | 0.77 GB | 0.68 GB (was 1.53) | 0.75 GB | 0.81 GB (was 2.3) |
+| 200 bitmap A4 pages | 1.54 GB | 1.32 GB (was 3.0) | 1.40 GB | 1.49 GB (was 4.5) |
+| 200 vector A4 pages | 0.40 GB | 0.54 GB (was 0.89) | 0.68 GB | 0.70 GB (was 1.35) |
 
-Saving still builds the whole JSON in memory (about three times the document) and is the largest
-peak. A 500 MB budget for 200 pages is not met: all pages are kept in memory.
+A 500 MB budget for 200 pages is not met with either kind of import: all pages are kept in memory.
 
 ## Untrusted files
 
@@ -186,7 +191,7 @@ its own thread (8 MiB stacks).
 | `.xopp` XML depth 100 | no, the format is 4 deep | `open` fails with `.Load` |
 | 10 000 pages | hardly, e.g. one stroke dragged very far away | `pageBounds` lists 10 000; page exports fail with a message instead of leaving pages out. Saving and selection export are not affected |
 | 4096 hitboxes per shape | a shape longer than about 61 000 points | selecting and erasing it get coarser. Not saved, nothing lost |
-| 100 000 dots per textured segment | only a huge, dense textured segment | it is drawn and exported sparser. The stroke is saved unchanged |
+| 3 000 000 dots per textured line | only a file with absurd sizes | it is drawn and exported sparser. The stroke is saved unchanged |
 
 ## Errors
 

@@ -1,5 +1,6 @@
 //! A scripted editing session must save the same document as it did before the engine was optimized.
 
+use futures::executor::block_on;
 use parry2d_f64::bounding_volume::{Aabb, BoundingVolume};
 use parry2d_f64::math::Vector2;
 use rnote_compose::builders::PenPathBuilderType;
@@ -8,7 +9,7 @@ use rnote_compose::shapes::Shapeable;
 use rnote_compose::{Color, PenEvent};
 use rnote_engine::Engine;
 use rnote_engine::document::Layout;
-use rnote_engine::engine::{EngineConfig, EngineConfigShared};
+use rnote_engine::engine::{EngineConfig, EngineConfigShared, EngineSnapshot};
 use rnote_engine::pens::PenStyle;
 use rnote_engine::pens::pensconfig::eraserconfig::EraserStyle;
 use rnote_engine::strokes::resize::ImageSizeOption;
@@ -185,3 +186,92 @@ const EXPECTED: [u64; 13] = [
     0xd579f0a4a75ddf0f,
     0x6426cc2aeb988398,
 ];
+
+#[test]
+fn erasing_nothing_after_undo_keeps_redo() {
+    let config = EngineConfigShared::from(EngineConfig::default());
+    let mut engine = Engine::default();
+    let _rx = engine.take_engine_tasks_rx().unwrap();
+    let _ = engine.install_config(&config, None);
+    let _ = engine.camera_set_size(Vector2::new(2000.0, 2000.0));
+    let time = &mut Instant::now();
+
+    let _ = engine.change_pen_style(PenStyle::Brush);
+    for y in [100.0, 200.0] {
+        drag(
+            &mut engine,
+            Vector2::new(100.0, y),
+            Vector2::new(8.0, 0.0),
+            time,
+        );
+    }
+    let both = saved(&engine);
+    let _ = engine.undo(Instant::now());
+
+    let _ = engine.change_pen_style(PenStyle::Eraser);
+    drag(
+        &mut engine,
+        Vector2::new(900.0, 900.0),
+        Vector2::new(8.0, 0.0),
+        time,
+    );
+    let _ = engine.redo(Instant::now());
+    assert_eq!(saved(&engine), both);
+}
+
+#[test]
+fn during_a_drag_the_document_is_current() {
+    let config = EngineConfigShared::from(EngineConfig::default());
+    let mut engine = Engine::default();
+    let _rx = engine.take_engine_tasks_rx().unwrap();
+    let _ = engine.install_config(&config, None);
+    let _ = engine.camera_set_size(Vector2::new(1200.0, 900.0));
+    let time = &mut Instant::now();
+
+    let _ = engine.change_pen_style(PenStyle::Brush);
+    for k in 0..200 {
+        let origin = Vector2::new(
+            100.0 + (k % 10) as f64 * 40.0,
+            100.0 + (k / 10) as f64 * 20.0,
+        );
+        drag(&mut engine, origin, Vector2::new(3.0, 1.0), time);
+    }
+    let _ = engine.select_all_strokes();
+    let before = content(&engine);
+
+    pen(&mut engine, before.center(), true, time);
+    let mut pos = before.center();
+    for _ in 0..300 {
+        pos += Vector2::new(1.3, 0.7);
+        pen(&mut engine, pos, true, time);
+    }
+    let close = |a: Aabb, b: Aabb| (a.mins - b.mins).length() + (a.maxs - b.maxs).length() < 1e-6;
+    let moved = before.translated(Vector2::new(1.3, 0.7) * 300.0);
+    assert!(close(content(&engine), moved), "snapshot");
+
+    let bytes = block_on(engine.save_as_rnote_bytes("drag.rnote".to_string()))
+        .unwrap()
+        .unwrap();
+    let mut loaded = Engine::default();
+    let _rx = loaded.take_engine_tasks_rx().unwrap();
+    let _ = loaded.load_snapshot(block_on(EngineSnapshot::load_from_rnote_bytes(bytes)).unwrap());
+    // the file keeps three decimals
+    assert!((content(&loaded).mins - moved.mins).length() < 0.01, "file");
+
+    let exported = engine
+        .extract_document_content()
+        .strokes
+        .iter()
+        .fold(Aabb::new_invalid(), |acc, s| acc.merged(&s.stroke.bounds()));
+    assert!(close(exported, moved), "export");
+    assert!(
+        engine.extract_document_content().bounds.unwrap().maxs.x >= moved.maxs.x,
+        "export bounds"
+    );
+
+    let _ = engine.handle_pen_event(PenEvent::Cancel, None, *time);
+    assert!(close(content(&engine), moved), "cancel");
+    let _ = engine.undo(Instant::now());
+    let _ = engine.redo(Instant::now());
+    assert!(close(content(&engine), moved), "redo");
+}

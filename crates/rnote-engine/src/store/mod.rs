@@ -42,10 +42,24 @@ pub(crate) fn edit_pool() -> &'static rayon::ThreadPool {
     static POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
         rayon::ThreadPoolBuilder::new()
             .thread_name(|i| format!("rnote-edit-{i}"))
+            .start_handler(|_| set_interactive_priority())
             .build()
             .expect("starting the edit threads failed")
     });
     &POOL
+}
+
+/// The pointer handling waits for these threads, so they go before the background renderings.
+fn set_interactive_priority() {
+    #[cfg(target_vendor = "apple")]
+    {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+        // SAFETY: only changes the scheduling of the calling thread. Failing leaves it as it was.
+        unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+    }
 }
 
 /// The document geometry, as far as undo restores it.
@@ -146,6 +160,17 @@ pub struct StrokeStore {
     /// See [Self::geometry_revision].
     #[serde(skip)]
     geometry_revision: u64,
+    /// Changes whenever the history does.
+    #[serde(skip)]
+    history_revision: u64,
+}
+
+/// The state of the store at the start of a pen input, to discard it.
+#[derive(Debug, Clone)]
+pub(crate) struct StoreCheckpoint {
+    state: HistoryEntry,
+    selection_components: Arc<SecondaryMap<StrokeKey, Arc<SelectionComponent>>>,
+    history_revision: u64,
 }
 
 impl Default for StrokeStore {
@@ -165,6 +190,7 @@ impl Default for StrokeStore {
 
             chrono_counter: 0,
             geometry_revision: 0,
+            history_revision: 0,
         }
     }
 }
@@ -220,6 +246,7 @@ impl StrokeStore {
                 let kept = previous
                     .get(key)
                     .filter(|previous| Arc::ptr_eq(previous, stroke))
+                    .filter(|_| !self.key_tree.is_floating(key))
                     .and_then(|_| self.key_tree.bounds_of(key));
                 (key, stroke, kept)
             })
@@ -253,6 +280,32 @@ impl StrokeStore {
         }
     }
 
+    pub(crate) fn checkpoint(&self) -> StoreCheckpoint {
+        StoreCheckpoint {
+            state: self.create_history_entry(),
+            selection_components: Arc::clone(&self.selection_components),
+            history_revision: self.history_revision,
+        }
+    }
+
+    /// Whether the history is still the one the checkpoint was taken with.
+    pub(crate) fn checkpoint_is_current(&self, checkpoint: &StoreCheckpoint) -> bool {
+        self.history_revision == checkpoint.history_revision
+    }
+
+    /// Go back to the checkpoint without touching the history. Returns whether anything changed.
+    pub(crate) fn restore_checkpoint(&mut self, checkpoint: StoreCheckpoint) -> bool {
+        let strokes_changed = !self.eq_w_history_entry(&checkpoint.state);
+        if strokes_changed {
+            self.import_history_entry(checkpoint.state);
+        }
+        let selection_changed =
+            !Arc::ptr_eq(&self.selection_components, &checkpoint.selection_components);
+        self.selection_components = checkpoint.selection_components;
+
+        strokes_changed || selection_changed
+    }
+
     /// Remember the document geometry of the live history entry. Call before changing it.
     pub(crate) fn stamp_geometry(&mut self, document: &Document) {
         self.history[self.live_index].document_geometry = Some(document.into());
@@ -281,6 +334,7 @@ impl StrokeStore {
     }
 
     fn push_history_entry(&mut self, entry: HistoryEntry) {
+        self.history_revision += 1;
         // as soon as the current state is recorded, remove the future
         self.history.truncate(self.live_index + 1);
 
@@ -329,10 +383,11 @@ impl StrokeStore {
     pub(crate) fn record(&mut self, _now: Instant) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
 
+        // Compared with the live entry: after undo, later entries are the redo ones.
         if self
             .history
-            .back()
-            .map(|last| !self.eq_w_history_entry(last))
+            .get(self.live_index)
+            .map(|live| !self.eq_w_history_entry(live))
             .unwrap_or(true)
         {
             self.push_history_entry(self.create_history_entry());
@@ -352,8 +407,8 @@ impl StrokeStore {
 
         if self
             .history
-            .back()
-            .map(|last| !self.eq_w_history_entry(last))
+            .get(self.live_index)
+            .map(|live| !self.eq_w_history_entry(live))
             .unwrap_or(true)
         {
             // as soon as the current state is recorded, remove the future
@@ -362,6 +417,7 @@ impl StrokeStore {
             let mut current = self.create_history_entry();
             current.document_geometry = self.history[self.live_index].document_geometry;
             self.history[self.live_index] = current;
+            self.history_revision += 1;
         } else {
             debug!("State has not changed, no need to update history with current state.");
         }
@@ -385,6 +441,7 @@ impl StrokeStore {
         let prev = self.history[self.live_index - 1].clone();
         self.import_history_entry(prev);
         self.live_index -= 1;
+        self.history_revision += 1;
 
         widget_flags.hide_undo = Some(!self.can_undo());
         widget_flags.hide_redo = Some(!self.can_redo());
@@ -406,6 +463,7 @@ impl StrokeStore {
         let next = self.history[self.live_index + 1].clone();
         self.import_history_entry(next);
         self.live_index += 1;
+        self.history_revision += 1;
 
         widget_flags.hide_undo = Some(!self.can_undo());
         widget_flags.hide_redo = Some(!self.can_redo());
@@ -426,6 +484,7 @@ impl StrokeStore {
     pub(crate) fn clear_history(&mut self, initial_state: HistoryEntry) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
 
+        self.history_revision += 1;
         self.history = VecDeque::from(vec![initial_state]);
         self.live_index = 0;
 
@@ -488,7 +547,6 @@ impl StrokeStore {
     }
 
     /// Permanently remove a stroke with the given key from the store.
-    #[allow(unused)]
     pub(crate) fn remove_stroke(&mut self, key: StrokeKey) -> Option<Stroke> {
         Arc::make_mut(&mut self.trash_components).remove(key);
         Arc::make_mut(&mut self.selection_components).remove(key);
@@ -523,10 +581,13 @@ mod tests {
     use crate::Engine;
     use crate::strokes::resize::ImageSizeOption;
     use crate::strokes::{BrushStroke, Content, Stroke};
+    use p2d::bounding_volume::{Aabb, BoundingVolume};
     use p2d::math::Vector2;
     use rnote_compose::Color;
+    use rnote_compose::Transformable;
     use rnote_compose::penpath::{Element, Segment};
     use rnote_compose::shapes::Shapeable;
+    use std::collections::HashSet;
     use std::time::Instant;
 
     /// [super::StrokeStore::content_bounds] relies on the R-tree holding the real bounds.
@@ -539,8 +600,40 @@ mod tests {
         );
         for (key, bounds) in tree {
             let real = engine.store.stroke_components[key].bounds();
-            assert_eq!(bounds, real, "{after}");
+            // The entries of strokes being dragged are outdated on purpose.
+            if !engine.store.key_tree.is_floating(key) {
+                assert_eq!(bounds, real, "{after}");
+            }
         }
+    }
+
+    /// The queries have to see dragged strokes where they are.
+    fn assert_queries_are_exact(engine: &Engine, area: Aabb, after: &str) {
+        let store = &engine.store;
+        let brute_force = store
+            .stroke_components
+            .iter()
+            .filter(|(_, stroke)| stroke.bounds().intersects(&area))
+            .map(|(key, _)| key)
+            .collect::<HashSet<_>>();
+        let found = store.keys_unordered_intersecting_bounds(area);
+        assert_eq!(found.len(), brute_force.len(), "{after}");
+        assert_eq!(
+            found.into_iter().collect::<HashSet<_>>(),
+            brute_force,
+            "{after}"
+        );
+        let approx = store
+            .keys_approx_intersecting_bounds(area)
+            .into_iter()
+            .collect::<HashSet<_>>();
+        assert!(approx.is_superset(&brute_force), "{after}: approximate");
+        let content = store
+            .stroke_keys_unordered()
+            .into_iter()
+            .map(|key| store.stroke_components[key].bounds())
+            .reduce(|a, b| a.merged(&b));
+        assert_eq!(store.content_bounds(), content, "{after}: content");
     }
 
     fn line(y: f64) -> Stroke {
@@ -639,7 +732,7 @@ mod tests {
             let erased = p2d::bounding_volume::Aabb::from_half_extents(point, Vector2::splat(6.0));
             let viewport = engine.camera.viewport();
 
-            let op = random(13);
+            let op = random(15);
             match op {
                 0 => engine.store.translate_strokes(&keys, point * 0.1),
                 1 => engine.store.rotate_strokes(&keys, 0.3, point),
@@ -678,6 +771,19 @@ mod tests {
                 11 => {
                     let _ = engine.redo(Instant::now());
                 }
+                12 => {
+                    let offset = point * 0.1 - Vector2::splat(20.0);
+                    let movement = kurbo::Affine::translate((offset.x, offset.y));
+                    engine
+                        .store
+                        .drag_strokes(&keys, movement, |stroke| stroke.translate(offset));
+                }
+                13 => {
+                    let movement = kurbo::Affine::rotate_about(0.4, (point.x, point.y));
+                    engine
+                        .store
+                        .drag_strokes(&keys, movement, |stroke| stroke.rotate(0.4, point));
+                }
                 _ => {
                     let _ = engine.store.change_stroke_colors(&keys, Color::WHITE);
                 }
@@ -685,7 +791,10 @@ mod tests {
             if random(3) == 0 {
                 let _ = engine.record(Instant::now());
             }
-            assert_tree_is_exact(&engine, &format!("step {step}, operation {op}"));
+            let after = format!("step {step}, operation {op}");
+            assert_tree_is_exact(&engine, &after);
+            let area = p2d::bounding_volume::Aabb::from_half_extents(point, Vector2::splat(90.0));
+            assert_queries_are_exact(&engine, area, &after);
         }
     }
 }

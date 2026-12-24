@@ -84,6 +84,15 @@ pub unsafe extern "C" fn mnote_pen_push(doc: u64, samples: *const MnotePenSample
     .unwrap_or(0)
 }
 
+/// Throw away the pen input since the last pen down, such as a palm's stroke once the Pencil
+/// arrives. It takes its place in the queue: samples pushed before belong to what is discarded,
+/// samples pushed after do not. No undo step is added. Returns the command sequence number, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn mnote_pen_discard(doc: u64) -> u64 {
+    catch_unwind(|| session::lookup(doc).map_or(0, |d| d.post(session::Session::discard_input)))
+        .unwrap_or(0)
+}
+
 /// Set the view. Only the latest value matters. Returns the camera sequence number, or 0.
 ///
 /// # Safety

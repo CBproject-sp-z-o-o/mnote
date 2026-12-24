@@ -1,6 +1,6 @@
 // Imports
 use super::{Engine, StrokeContent};
-use crate::fileformats::rnoteformat::RnoteFile;
+use crate::fileformats::rnoteformat;
 use crate::fileformats::{FileFormatSaver, xoppformat};
 use anyhow::Context;
 use futures::channel::oneshot;
@@ -320,17 +320,12 @@ impl Engine {
     /// Save the current document as a .rnote file.
     pub fn save_as_rnote_bytes(
         &self,
-        file_name: String,
+        _file_name: String,
     ) -> oneshot::Receiver<anyhow::Result<Vec<u8>>> {
         let (oneshot_sender, oneshot_receiver) = oneshot::channel::<anyhow::Result<Vec<u8>>>();
         let engine_snapshot = self.take_snapshot();
         rayon::spawn(move || {
-            let result = || -> anyhow::Result<Vec<u8>> {
-                let rnote_file = RnoteFile {
-                    engine_snapshot: ijson::to_value(&engine_snapshot)?,
-                };
-                rnote_file.save_as_bytes(&file_name)
-            };
+            let result = || rnoteformat::save_engine_snapshot(&engine_snapshot);
             if oneshot_sender.send(result()).is_err() {
                 error!(
                     "Sending result to receiver failed while saving document as rnote bytes. Receiver already dropped."
