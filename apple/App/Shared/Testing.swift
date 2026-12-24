@@ -42,6 +42,8 @@
         }
         /// The question waiting for `click`.
         static var prompt: DocumentPrompt?
+        /// Set while timing: counting strokes for the status line takes seconds on a large document.
+        static var isTiming = false
         /// What another writer does between our check of a file and its replacement, once.
         nonisolated static let race = Box<(@Sendable () -> Void)?>(nil)
         static var lastError: String?
@@ -92,6 +94,8 @@
         ) async -> String {
             guard let engine = session.engine as? EngineDocument else { return "stream: no engine" }
             session.setPenStyle(.brush)
+            isTiming = true
+            defer { isTiming = false }
             let clock = ContinuousClock()
             let watch = Task.detached { () -> (max: Duration, over16: Int, over50: Int) in
                 var worst = Duration.zero
@@ -421,6 +425,7 @@
                 .accessibilityIdentifier("status")
                 .task(id: "\(session.generation) \(session.contentRevision) \(session.isDirty)") {
                     try? await Task.sleep(for: .milliseconds(200))
+                    guard !Testing.isTiming else { return }
                     status = await Testing.describe(session)
                 }
         }
