@@ -71,7 +71,7 @@ import UniformTypeIdentifiers
             return bgra
         }
 
-        private func write(_ rgba: [UInt8], width: Int, height: Int, to url: URL) throws {
+        static func writePNG(_ rgba: [UInt8], width: Int, height: Int, to url: URL) throws {
             let provider = try #require(CGDataProvider(data: Data(rgba) as CFData))
             let image = try #require(
                 CGImage(
@@ -115,7 +115,7 @@ import UniformTypeIdentifiers
             let camera = CanvasCamera(zoom: zoom, size: [Double(width), Double(height)], scale: 1)
             let pixels = try render(frame, camera: camera, width: width, height: height)
             let ours = Self.output.appending(path: "\(base)-canvas.png")
-            try write(pixels, width: width, height: height, to: ours)
+            try Self.writePNG(pixels, width: width, height: height, to: ours)
             let result = try imgdiff(reference, ours, diff: Self.output.appending(path: "\(base)-diff.png"))
             print("pixels \(base): \(result.text)")
             #expect(result.passed, "\(base): \(result.text)")

@@ -25,8 +25,12 @@ public nonisolated struct PenQueue {
                 isDown = true
             case .move:
                 if !isDown { sample.phase = PenPhase.hover.rawValue }
-            case .up, .cancel:
+            case .up:
                 if !isDown { continue }
+                isDown = false
+            case .cancel:
+                // Ends a stroke, or a hover preview.
+                if !isDown && !isHovering { continue }
                 isDown = false
             default:
                 // Hovering while down cannot happen.
@@ -37,9 +41,11 @@ public nonisolated struct PenQueue {
         }
     }
 
-    /// End a stroke in progress without committing it.
+    private var isHovering: Bool { last?.phase == PenPhase.hover.rawValue }
+
+    /// End a stroke in progress without committing it, or the hover preview.
     public mutating func cancel(time: Double) {
-        guard isDown, var sample = last else { return }
+        guard isDown || isHovering, var sample = last else { return }
         sample.time_s = time
         append([sample.with(phase: PenPhase.cancel)])
     }

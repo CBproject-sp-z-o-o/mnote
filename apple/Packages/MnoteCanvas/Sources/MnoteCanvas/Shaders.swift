@@ -55,6 +55,88 @@ fragment float4 imageFragment(ImageVarying in [[stage_in]], texture2d<float> tex
     return texture.sample(s, clamp(in.uv, in.uvMin + half_texel, in.uvMax - half_texel));
 }
 
+// MARK: overlay
+
+fragment float4 maskFragment(ImageVarying in [[stage_in]], texture2d<float> mask [[texture(0)]],
+                             constant float4 &color [[buffer(0)]]) {
+    constexpr sampler s(filter::nearest);
+    float alpha = color.a * mask.sample(s, in.uv).r;
+    return float4(color.rgb * alpha, alpha);
+}
+
+struct Segment {
+    float2 a, b;                        // relative to the run's origin
+    float startExtension, endExtension; // half widths, negative for a round end
+    uint item;
+};
+
+struct SegmentVarying {
+    float4 position [[position]];
+    float2 local;                        // pixels along the line from a, and across it
+    float length [[flat]];
+    float half_width [[flat]];
+    float2 ends [[flat]];                // how far the flat ends reach, negative for round
+};
+
+vertex SegmentVarying segmentVertex(uint v [[vertex_id]], uint i [[instance_id]],
+                                    const device Segment *segments [[buffer(0)]],
+                                    constant Camera &camera [[buffer(1)]],
+                                    const device float *widths [[buffer(2)]]) {
+    Segment segment = segments[i];
+    float2 a = segment.a * camera.scale + camera.translate;
+    float2 b = segment.b * camera.scale + camera.translate;
+    float2 d = b - a;
+    float length_ = length(d);
+    float2 along = length_ > 0 ? d / length_ : float2(1, 0);
+    float2 across = float2(-along.y, along.x);
+    float h = widths[segment.item] * camera.scale.x;
+    float2 ends = float2(segment.startExtension < 0 ? -1.0 : segment.startExtension * h,
+                         segment.endExtension < 0 ? -1.0 : segment.endExtension * h);
+    float2 pad = float2(segment.startExtension < 0 ? h : ends.x, segment.endExtension < 0 ? h : ends.y) + 1.0;
+    float2 corner = corners[v];
+    SegmentVarying out;
+    out.local = float2(mix(-pad.x, length_ + pad.y, corner.x), mix(-h - 1.0, h + 1.0, corner.y));
+    out.position = ndc(a + along * out.local.x + across * out.local.y, camera);
+    out.length = length_;
+    out.half_width = h;
+    out.ends = ends;
+    return out;
+}
+
+// How much of a pixel at distance d from the middle of a line lies on it.
+static float across_line(float d, float h) {
+    return saturate(min(d + 0.5, h) - max(d - 0.5, -h));
+}
+
+fragment float4 segmentFragment(SegmentVarying in [[stage_in]]) {
+    float u = in.local.x, v = in.local.y, h = in.half_width;
+    float coverage;
+    if (u < 0 && in.ends.x < 0) {
+        coverage = across_line(length(float2(u, v)), h);
+    } else if (u > in.length && in.ends.y < 0) {
+        coverage = across_line(length(float2(u - in.length, v)), h);
+    } else {
+        float from = in.ends.x < 0 ? -1e9 : -in.ends.x;
+        float to = in.ends.y < 0 ? 1e9 : in.length + in.ends.y;
+        coverage = across_line(v, h) * saturate(min(u + 0.5, to) - max(u - 0.5, from));
+    }
+    return float4(coverage);
+}
+
+vertex float4 fanVertex(uint v [[vertex_id]], const device float2 *points [[buffer(0)]],
+                        constant Camera &camera [[buffer(1)]]) {
+    return ndc(points[v] * camera.scale + camera.translate, camera);
+}
+
+// Also marks clips: a rectangle given in the run's coordinates.
+vertex float4 coverVertex(uint v [[vertex_id]], constant float4 &rect [[buffer(0)]],
+                          constant Camera &camera [[buffer(1)]]) {
+    float2 p = mix(rect.xy, rect.zw, corners[v]);
+    return ndc(p * camera.scale + camera.translate, camera);
+}
+
+fragment float4 coverFragment() { return float4(1.0); }
+
 // MARK: page
 
 struct Page {
