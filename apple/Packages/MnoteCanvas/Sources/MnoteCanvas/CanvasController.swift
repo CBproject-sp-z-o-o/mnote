@@ -75,6 +75,7 @@ public final class CanvasController {
 
     public init(source: any CanvasSource, textureBudget: Int = CanvasRenderer.defaultBudget) throws {
         self.source = source
+        source.canvasPrepare()
         renderer = try CanvasRenderer(textureBudget: textureBudget)
         renderer.onCommandFailure = { [weak self] in self?.requestRender() }
         watchMemory()
@@ -116,10 +117,10 @@ public final class CanvasController {
         let state = signposter.beginInterval("input")
         defer { signposter.endInterval("input", state) }
         if recording != nil { recording!.0.record(samples, start: recording!.start) }
-        if samples.contains(where: { $0.phase == PenPhase.down.rawValue }) { inertia = nil }
+        if samples.contains(where: { $0.phase == MnotePenPhase_Down.rawValue }) { inertia = nil }
         queue.append(samples)
         flushInput()
-        if let last = samples.last, last.phase <= PenPhase.up.rawValue {
+        if let last = samples.last, last.phase <= MnotePenPhase_Up.rawValue {
             unshown.append((lastPushed, last.time_s))
             if unshown.count > 64 { unshown.removeFirst() }
         }
@@ -236,7 +237,11 @@ public final class CanvasController {
         guard let frame = source.canvasFrame(after: frameSequence) else { return }
         let state = signposter.beginInterval("acquire")
         defer { signposter.endInterval("acquire", state) }
-        let view = frame.view
+        frame.withView { adopt($0) }
+        renderer.setFrame(frame, camera: camera)
+    }
+
+    private func adopt(_ view: MnoteFrameView) {
         frameSequence = view.seq
         appliedCommand = view.applied_command
         animating = view.animating
@@ -259,7 +264,6 @@ public final class CanvasController {
                 onCameraChange?(camera)
             }
         }
-        renderer.setFrame(frame, camera: camera)
     }
 
     struct RenderResult {

@@ -7,16 +7,23 @@ import simd
 ///
 /// Consecutive items of one colour form a run. A run is first drawn into a coverage mask, where its
 /// primitives combine with max, and the mask is then composited once with the colour: overlaps within a
-/// run do not darken. Lines are instanced distance fields, rectangles are lines as wide as they are
-/// high, other fills are stencilled and covered with 4 samples. Clips live in the top stencil bit.
-/// Geometry is kept by the content of its run, so a view change only rewrites widths and uniforms.
+/// run do not darken. Lines are instanced distance fields, rectangles instanced boxes, other fills are
+/// stencilled and covered with 4 samples. Clips live in the top stencil bit.
+///
+/// A group (the highlight of a selection) is built once for its id and then only transformed by the
+/// shaders, so that dragging it costs nothing on the CPU.
 final class OverlayRenderer {
-    /// One line from `a` to `b`, relative to the run's origin.
+    /// One line from `a` to `b`, relative to the chunk's origin.
     nonisolated struct Segment {
         var a, b: SIMD2<Float>
         /// How far the ends reach beyond the points in half widths, negative for a round end.
         var startExtension, endExtension: Float
         var item: UInt32
+    }
+
+    /// A rectangle: a corner and its two edges.
+    nonisolated struct Box {
+        var origin, right, down: SIMD2<Float>
     }
 
     private nonisolated struct Fill {
@@ -30,39 +37,95 @@ final class OverlayRenderer {
         var origin = SIMD2<Double>.zero
         var segments: (any MTLBuffer)?
         var segmentCount = 0
+        var boxes: (any MTLBuffer)?
+        var boxCount = 0
         var vertices: (any MTLBuffer)?
         var fills: [Fill] = []
-        /// Half width of each item which is a rectangle, else 0.
-        var rectangles: [Float] = []
         var low = SIMD2<Double>(repeating: .infinity)
         var high = SIMD2<Double>(repeating: -.infinity)
-        var bytes: Int { (segments?.length ?? 0) + (vertices?.length ?? 0) }
+        var bytes: Int { (segments?.length ?? 0) + (boxes?.length ?? 0) + (vertices?.length ?? 0) }
+    }
+
+    /// From the coordinates of a display list to document coordinates.
+    private nonisolated struct Affine {
+        var x = SIMD2<Double>(1, 0), y = SIMD2<Double>(0, 1), t = SIMD2<Double>.zero
+
+        init() {}
+        init(_ c: (Double, Double, Double, Double, Double, Double)) {
+            (x, y, t) = ([c.0, c.1], [c.2, c.3], [c.4, c.5])
+        }
+        func vector(_ v: SIMD2<Double>) -> SIMD2<Double> { x * v.x + y * v.y }
+        func point(_ p: SIMD2<Double>) -> SIMD2<Double> { vector(p) + t }
+        func bounds(_ low: SIMD2<Double>, _ high: SIMD2<Double>) -> (SIMD2<Double>, SIMD2<Double>) {
+            let a = point(low), b = point(high), c = point([low.x, high.y]), d = point([high.x, low.y])
+            return (simd_min(simd_min(a, b), simd_min(c, d)), simd_max(simd_max(a, b), simd_max(c, d)))
+        }
     }
 
     /// Some items of a run, so that a change in a few does not rebuild all.
     private struct Chunk {
         var geometry: Geometry
+        /// Half widths of the items, document lengths.
         var widths: (any MTLBuffer)?
+        /// How far lines reach beyond the points.
+        var widest: Double
     }
 
     private struct Run {
         var chunks: [Chunk]
         var color: SIMD4<Float>
         var clips: [Geometry]
-        /// Document coordinates, widths included.
-        var bounds: DocumentRect
         var needsSamples: Bool { !clips.isEmpty || chunks.contains { !$0.geometry.fills.isEmpty } }
+    }
+
+    private enum Step {
+        case run(Run)
+        case raster(texture: any MTLTexture, transform: Affine)
+        case group(id: UInt64, transform: Affine)
+    }
+
+    /// A parsed display list and what it keeps in the caches.
+    private struct Drawing {
+        var steps: [Step] = []
+        var geometries: [UInt64: Geometry] = [:]
+        var rasters: [UInt64: any MTLTexture] = [:]
+    }
+
+    private nonisolated struct DisplayList {
+        var items: UnsafeBufferPointer<MnoteOverlayItem>
+        var path: UnsafePointer<MnotePathElement>?
+        var dashes: UnsafePointer<Double>?
+        var rasters: UnsafeBufferPointer<MnoteRaster>
+
+        init(_ v: MnoteFrameView) {
+            items = .init(start: v.items, count: v.item_count)
+            (path, dashes) = (v.path, v.dashes)
+            rasters = .init(start: v.rasters, count: v.raster_count)
+        }
+        init(_ c: MnoteGroupContent) {
+            items = .init(start: c.items, count: c.item_count)
+            (path, dashes) = (c.path, c.dashes)
+            rasters = .init(start: c.rasters, count: c.raster_count)
+        }
     }
 
     private static let chunkLength = 512
 
-    private enum Step {
-        case run(Run)
-        case raster(texture: any MTLTexture, transform: (Double, Double, Double, Double, Double, Double))
+    /// A step of the frame with the groups expanded.
+    private struct Entry {
+        var step: Step
+        var transform: Affine
     }
 
     private struct Uniform {
         var scale, translate, viewport: SIMD2<Float>
+    }
+
+    /// `Transform` of the overlay shaders: from a chunk to pixels.
+    private struct Transform {
+        var x, y, t, viewport: SIMD2<Float>
+        /// Pixels per document unit, for widths.
+        var pixels: Float
     }
 
     private struct Shelf {
@@ -78,17 +141,22 @@ final class OverlayRenderer {
     }
 
     private let device: any MTLDevice
-    private let lines, segment, fan, mark, cover, composite, raster: any MTLRenderPipelineState
+    private let lines, segment, boxes, box, fan, mark, cover, composite, raster: any MTLRenderPipelineState
     private let clipped, fanNonZero, fanEvenOdd, coverFree, coverClipped, clipMark, clipMarkNested, clipClear:
         any MTLDepthStencilState
 
-    private var steps: [Step] = []
+    private var outer = Drawing()
+    private var groups: [UInt64: Drawing] = [:]
+    private var entries: [Entry] = []
     private var placements: [Int: Placement] = [:]
     private var geometries: [UInt64: Geometry] = [:]
     private var rasterTextures: [UInt64: any MTLTexture] = [:]
     private var parsed: (sequence: UInt64, level: Int)?
     private var pages: [any MTLTexture] = []
     private var samples, stencil: (any MTLTexture)?
+
+    /// Groups whose geometry was built, for tests: once per id.
+    private(set) var groupsBuilt = 0
 
     var bytes: Int {
         pages.reduce(0) { $0 + $1.width * $1.height } + geometries.values.reduce(0) { $0 + $1.bytes }
@@ -131,6 +199,8 @@ final class OverlayRenderer {
         segment = try pipeline("segmentVertex", "segmentFragment", mask: true)
         // Lines alone are smooth without samples or stencil, at a fraction of the cost.
         lines = try pipeline("segmentVertex", "segmentFragment", mask: true, samples: 1)
+        boxes = try pipeline("boxVertex", "boxFragment", mask: true, samples: 1)
+        box = try pipeline("boxVertex", "boxFragment", mask: true)
         fan = try pipeline("fanVertex", nil, mask: true, writes: false)
         cover = try pipeline("coverVertex", "coverFragment", mask: true)
         mark = try pipeline("coverVertex", nil, mask: true, writes: false)
@@ -169,7 +239,9 @@ final class OverlayRenderer {
 
     /// Drop everything, it is rebuilt from the next frame.
     func release() {
-        steps = []
+        outer = Drawing()
+        groups = [:]
+        entries = []
         placements = [:]
         geometries = [:]
         rasterTextures = [:]
@@ -184,55 +256,81 @@ final class OverlayRenderer {
     /// The level of detail, in steps of a factor of 4 so that zooming rarely rebuilds.
     private nonisolated static func flattening(_ zoom: Double) -> Int { 2 * Int((log2(max(zoom, 1e-3)) / 2).rounded(.up)) }
 
-    private func parse(_ view: MnoteFrameView, level: Int) {
+    private func update(_ view: MnoteFrameView, level: Int) {
         parsed = (view.seq, level)
-        let items = UnsafeBufferPointer(start: view.items, count: view.item_count)
-        let tolerance = 0.25 / pow(2, Double(level))
-        var next: [Step] = []
-        var used: [UInt64: Geometry] = [:]
-        var usedRasters: [UInt64: any MTLTexture] = [:]
+        let shown = UnsafeBufferPointer(start: view.groups, count: view.group_count)
+        var kept: [UInt64: Drawing] = [:]
+        for group in shown {
+            if let drawing = groups[group.id] {
+                kept[group.id] = drawing
+            } else if let content = group.content {
+                // Chunks which are the same as in an earlier group are reused, as after a zoom.
+                kept[group.id] = parse(DisplayList(content.pointee), groups: .init(start: nil, count: 0), level: level)
+                groupsBuilt += 1
+            }
+        }
+        outer = parse(DisplayList(view), groups: shown, level: level)
+        groups = kept
+
+        geometries = outer.geometries
+        rasterTextures = outer.rasters
+        for drawing in kept.values {
+            geometries.merge(drawing.geometries) { a, _ in a }
+            rasterTextures.merge(drawing.rasters) { a, _ in a }
+        }
+        entries = []
+        for step in outer.steps {
+            guard case .group(let id, let transform) = step else {
+                entries.append(Entry(step: step, transform: Affine()))
+                continue
+            }
+            for inner in kept[id]?.steps ?? [] {
+                if case .raster(let texture, let own) = inner {
+                    var t = Affine()
+                    (t.x, t.y, t.t) = (transform.vector(own.x), transform.vector(own.y), transform.point(own.t))
+                    entries.append(Entry(step: .raster(texture: texture, transform: t), transform: Affine()))
+                } else {
+                    entries.append(Entry(step: inner, transform: transform))
+                }
+            }
+        }
+    }
+
+    private func parse(_ list: DisplayList, groups: UnsafeBufferPointer<MnoteGroup>, level: Int) -> Drawing {
+        let items = list.items
+        let tolerance = 0.2 / pow(2, Double(level))
+        var drawing = Drawing()
         var clips: [Geometry] = []
         var run: [Int] = []
         var color = SIMD4<Float>.zero
 
-        func geometry(_ key: UInt64, _ indices: ArraySlice<Int>, clip: Bool) -> Geometry {
-            let result =
-                used[key] ?? geometries[key]
-                ?? Self.build(view, Array(indices), tolerance: tolerance, clip: clip, device: device)
-            used[key] = result
-            return result
-        }
+        func cached(_ key: UInt64) -> Geometry? { drawing.geometries[key] ?? geometries[key] }
 
         func flush() {
             guard !run.isEmpty else { return }
             let slices = stride(from: 0, to: run.count, by: Self.chunkLength).map {
                 run[$0..<min($0 + Self.chunkLength, run.count)]
             }
-            let keys = Self.hashes(view, slices, level: level)
-            let missing = zip(slices, keys).filter { used[$0.1] == nil && geometries[$0.1] == nil }
-            for (g, key) in zip(Self.buildAll(view, missing.map { Array($0.0) }, tolerance: tolerance, device: device), missing.map(\.1)) {
-                used[key] = g
-            }
+            let keys = Self.hashes(list, slices, level: level)
+            let missing = zip(slices, keys).filter { cached($0.1) == nil }
+            let built = Self.buildAll(list, missing.map { Array($0.0) }, tolerance: tolerance, device: device)
+            for (g, key) in zip(built, missing.map(\.1)) { drawing.geometries[key] = g }
             var chunks: [Chunk] = []
-            var low = SIMD2<Double>(repeating: .infinity), high = -SIMD2<Double>(repeating: .infinity)
             for (slice, key) in zip(slices, keys) {
-                let g = geometry(key, slice, clip: false)
-                var halves = g.rectangles
+                guard let g = cached(key) else { continue }
+                drawing.geometries[key] = g
                 var widest = 0.0
+                var halves = [Float](repeating: 0, count: slice.count)
                 for (n, i) in slice.enumerated() where items[i].kind == MnoteOverlayKind_Stroke.rawValue {
                     halves[n] = Float(items[i].stroke_width / 2)
                     // A miter or a square cap reaches further than the half width.
                     widest = max(widest, items[i].stroke_width * max(1, items[i].miter_limit / 2))
                 }
-                low = simd_min(low, g.low - widest)
-                high = simd_max(high, g.high + widest)
                 let widths = device.makeBuffer(bytes: halves, length: halves.count * 4, options: .storageModeShared)
-                chunks.append(Chunk(geometry: g, widths: widths))
+                chunks.append(Chunk(geometry: g, widths: widths, widest: widest))
             }
             run = []
-            let bounds = DocumentRect(min: low, max: high)
-            guard !bounds.isEmpty else { return }
-            next.append(.run(Run(chunks: chunks, color: color, clips: clips, bounds: bounds)))
+            drawing.steps.append(.run(Run(chunks: chunks, color: color, clips: clips)))
         }
 
         for i in items.indices {
@@ -245,21 +343,29 @@ final class OverlayRenderer {
                 run.append(i)
             case MnoteOverlayKind_ClipPush.rawValue:
                 flush()
-                clips.append(geometry(Self.hash(view, [i], level: level, clip: true), [i], clip: true))
+                let key = Self.hash(list, [i], level: level, clip: true)
+                let g = cached(key) ?? Self.build(list, [i], tolerance: tolerance, clip: true, device: device)
+                drawing.geometries[key] = g
+                clips.append(g)
             case MnoteOverlayKind_ClipPop.rawValue:
                 flush()
                 _ = clips.popLast()
+            case MnoteOverlayKind_Group.rawValue:
+                flush()
+                guard item.group < groups.count else { continue }
+                let group = groups[item.group]
+                drawing.steps.append(.group(id: group.id, transform: Affine(group.transform)))
             case MnoteOverlayKind_Raster.rawValue:
                 flush()
-                guard let rasters = view.rasters, item.raster < view.raster_count else { continue }
-                let r = rasters[item.raster]
+                guard item.raster < list.rasters.count else { continue }
+                let r = list.rasters[item.raster]
                 let (w, h) = (Int(r.width), Int(r.height))
                 guard w > 0, h > 0, w <= 16384, h <= 16384, r.len >= w * h * 4, let data = r.data else { continue }
                 var hasher = Hasher()
                 hasher.combine(w)
                 hasher.combine(bytes: UnsafeRawBufferPointer(start: data, count: w * h * 4))
                 let key = UInt64(truncatingIfNeeded: hasher.finalize())
-                var texture = usedRasters[key] ?? rasterTextures[key]
+                var texture = drawing.rasters[key] ?? rasterTextures[key]
                 if texture == nil {
                     let d = MTLTextureDescriptor.texture2DDescriptor(
                         pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
@@ -269,19 +375,17 @@ final class OverlayRenderer {
                         region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: data, bytesPerRow: w * 4)
                 }
                 guard let texture else { continue }
-                usedRasters[key] = texture
-                next.append(.raster(texture: texture, transform: r.transform))
+                drawing.rasters[key] = texture
+                drawing.steps.append(.raster(texture: texture, transform: Affine(r.transform)))
             default: break
             }
         }
         flush()
-        steps = next
-        geometries = used
-        rasterTextures = usedRasters
+        return drawing
     }
 
     /// The hashes of the chunks, on all cores: 10k selected strokes are a quarter million path elements.
-    private nonisolated static func hashes(_ view: MnoteFrameView, _ slices: [ArraySlice<Int>], level: Int) -> [UInt64] {
+    private nonisolated static func hashes(_ view: DisplayList, _ slices: [ArraySlice<Int>], level: Int) -> [UInt64] {
         guard slices.count > 1 else { return slices.map { hash(view, $0, level: level, clip: false) } }
         var result = [UInt64](repeating: 0, count: slices.count)
         // The view is immutable and each iteration writes its own element.
@@ -296,7 +400,7 @@ final class OverlayRenderer {
     }
 
     private nonisolated static func buildAll(
-        _ view: MnoteFrameView, _ chunks: [[Int]], tolerance: Double, device: any MTLDevice
+        _ view: DisplayList, _ chunks: [[Int]], tolerance: Double, device: any MTLDevice
     ) -> [Geometry] {
         guard chunks.count > 1 else {
             return chunks.map { build(view, $0, tolerance: tolerance, clip: false, device: device) }
@@ -313,7 +417,7 @@ final class OverlayRenderer {
     }
 
     /// Of everything the geometry is made from. Fields only: the padding of the C structs is arbitrary.
-    private nonisolated static func hash(_ view: MnoteFrameView, _ indices: some Sequence<Int>, level: Int, clip: Bool) -> UInt64 {
+    private nonisolated static func hash(_ view: DisplayList, _ indices: some Sequence<Int>, level: Int, clip: Bool) -> UInt64 {
         let prime: UInt64 = 0x9e37_79b9_7f4a_7c15
         // Independent lanes, so that the multiplications overlap.
         var h = SIMD4<UInt64>(UInt64(bitPattern: Int64(level)), clip ? 1 : 2, 3, 4)
@@ -330,10 +434,10 @@ final class OverlayRenderer {
             if stroke {
                 h.z = mix(h.z, item.miter_limit.bitPattern)
                 h.w = mix(h.w, item.dash_offset.bitPattern)
-                for d in 0..<item.dash_len { h.z = mix(h.z, view.dashes[item.dash_start + d].bitPattern) }
+                for d in 0..<item.dash_len { h.z = mix(h.z, view.dashes![item.dash_start + d].bitPattern) }
             }
             for n in 0..<item.path_len {
-                let e = view.path[item.path_start + n]
+                let e = view.path![item.path_start + n]
                 h.x = mix(h.x, e.points.0.bitPattern)
                 h.y = mix(h.y, e.points.1.bitPattern)
                 h.z = mix(h.z, e.points.2.bitPattern)
@@ -351,7 +455,7 @@ final class OverlayRenderer {
         var closed = false
     }
 
-    private nonisolated static func flatten(_ view: MnoteFrameView, _ item: MnoteOverlayItem, tolerance: Double) -> [Subpath] {
+    private nonisolated static func flatten(_ view: DisplayList, _ item: MnoteOverlayItem, tolerance: Double) -> [Subpath] {
         var result: [Subpath] = []
         var current = Subpath(points: [])
         var start = SIMD2<Double>.zero, at = SIMD2<Double>.zero
@@ -367,7 +471,7 @@ final class OverlayRenderer {
             at = p
         }
         for n in 0..<item.path_len {
-            let e = view.path[item.path_start + n]
+            let e = view.path![item.path_start + n]
             let a = SIMD2(e.points.0, e.points.1), b = SIMD2(e.points.2, e.points.3), c = SIMD2(e.points.4, e.points.5)
             switch e.verb {
             case MnotePathVerb_Move.rawValue:
@@ -400,6 +504,31 @@ final class OverlayRenderer {
             }
         }
         end()
+        return result
+    }
+
+    /// Leave out points which are within `tolerance` of the line drawn without them.
+    private nonisolated static func simplified(_ points: [SIMD2<Double>], tolerance: Double) -> [SIMD2<Double>] {
+        guard points.count > 2 else { return points }
+        var result = [points[0]]
+        var anchor = 0
+        for end in 2..<points.count {
+            let a = points[anchor], d = points[end] - a
+            let length = simd_length_squared(d)
+            var fits = end - anchor <= 16
+            var k = anchor + 1
+            while fits, k < end {
+                let p = points[k] - a
+                let t = length > 0 ? (simd_dot(p, d) / length).clamped(to: 0...1) : 0
+                fits = simd_length_squared(p - d * t) <= tolerance * tolerance
+                k += 1
+            }
+            if !fits {
+                anchor = end - 1
+                result.append(points[anchor])
+            }
+        }
+        result.append(points[points.count - 1])
         return result
     }
 
@@ -446,9 +575,9 @@ final class OverlayRenderer {
     }
 
     /// The two corners, if the path is one rectangle along the axes.
-    private nonisolated static func rectangle(_ view: MnoteFrameView, _ item: MnoteOverlayItem) -> (SIMD2<Double>, SIMD2<Double>)? {
+    private nonisolated static func rectangle(_ view: DisplayList, _ item: MnoteOverlayItem) -> (SIMD2<Double>, SIMD2<Double>)? {
         guard item.path_len == 5 else { return nil }
-        let e = (0..<5).map { view.path[item.path_start + $0] }
+        let e = (0..<5).map { view.path![item.path_start + $0] }
         guard e[0].verb == MnotePathVerb_Move.rawValue, e[4].verb == MnotePathVerb_Close.rawValue,
             (1...3).allSatisfy({ e[$0].verb == MnotePathVerb_Line.rawValue })
         else { return nil }
@@ -460,10 +589,11 @@ final class OverlayRenderer {
     }
 
     private nonisolated static func build(
-        _ view: MnoteFrameView, _ indices: [Int], tolerance: Double, clip: Bool, device: any MTLDevice
+        _ view: DisplayList, _ indices: [Int], tolerance: Double, clip: Bool, device: any MTLDevice
     ) -> Geometry {
         let g = Geometry()
         var segments: [Segment] = []
+        var boxes: [Box] = []
         var vertices: [SIMD2<Float>] = []
         var hasOrigin = false
         func local(_ p: SIMD2<Double>) -> SIMD2<Float> {
@@ -475,18 +605,15 @@ final class OverlayRenderer {
             g.high = simd_max(g.high, p)
             return SIMD2<Float>(p - g.origin)
         }
-        g.rectangles = [Float](repeating: 0, count: indices.count)
 
         for (n, i) in indices.enumerated() {
             let item = view.items[i]
             let stroke = !clip && item.kind == MnoteOverlayKind_Stroke.rawValue
             if !stroke, !clip, let (low, high) = rectangle(view, item) {
-                let middle = (low.y + high.y) / 2
-                let a = local([low.x, middle]), b = local([high.x, middle])
-                _ = local(low)
+                let origin = local(low)
                 _ = local(high)
-                g.rectangles[n] = Float((high.y - low.y) / 2)
-                segments.append(Segment(a: a, b: b, startExtension: 0, endExtension: 0, item: UInt32(n)))
+                let size = SIMD2<Float>(high - low)
+                boxes.append(Box(origin: origin, right: [size.x, 0], down: [0, size.y]))
                 continue
             }
             var paths = flatten(view, item, tolerance: tolerance)
@@ -511,12 +638,12 @@ final class OverlayRenderer {
                 continue
             }
             if item.dash_len > 0 {
-                let pattern = (0..<item.dash_len).map { view.dashes[item.dash_start + $0] }
+                let pattern = (0..<item.dash_len).map { view.dashes![item.dash_start + $0] }
                 paths = paths.flatMap { dashed($0, pattern, offset: item.dash_offset) }
             }
             let cap: Float = item.cap == 1 ? -1 : item.cap == 2 ? 1 : 0
             for path in paths {
-                let points = path.points
+                let points = simplified(path.points, tolerance: tolerance)
                 let count = points.count - 1
                 guard count > 0 else { continue }
                 /// The extension of both segments meeting with directions `u` and `v`.
@@ -530,10 +657,12 @@ final class OverlayRenderer {
                 }
                 for k in 0..<count {
                     let a = points[k], b = points[k + 1]
-                    let start =
+                    var start =
                         k > 0
                         ? join(a - points[k - 1], b - a)
                         : path.closed ? join(a - points[count - 1], b - a) : cap
+                    // A round join is drawn once, by the segment which ends in it.
+                    if start < 0, k > 0 || path.closed { start = 0 }
                     let end =
                         k < count - 1
                         ? join(b - a, points[k + 2] - b)
@@ -546,6 +675,12 @@ final class OverlayRenderer {
         g.segmentCount = segments.count
         if !segments.isEmpty {
             g.segments = segments.withUnsafeBytes {
+                device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+            }
+        }
+        g.boxCount = boxes.count
+        if !boxes.isEmpty {
+            g.boxes = boxes.withUnsafeBytes {
                 device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
             }
         }
@@ -566,9 +701,8 @@ final class OverlayRenderer {
             if parsed != nil { release() }
             return
         }
-        let z = camera.zoom * camera.scale
-        let level = Self.flattening(z)
-        if parsed?.sequence != view.seq || parsed?.level != level { parse(view, level: level) }
+        let level = Self.flattening(camera.zoom * camera.scale)
+        if parsed?.sequence != view.seq || parsed?.level != level { update(view, level: level) }
 
         // Pack the parts of the runs in view into pages the size of the target. Runs with fills or clips
         // go into pages of their own, drawn with samples and a stencil.
@@ -577,11 +711,14 @@ final class OverlayRenderer {
         var pageCount = 0
         var sampled: [Bool] = []
         let limit = SIMD2(Double(width), Double(height))
-        for (n, step) in steps.enumerated() {
-            guard case .run(let run) = step else { continue }
-            let low = (run.bounds.min * camera.zoom - camera.offset) * camera.scale - 2
-            let high = (run.bounds.max * camera.zoom - camera.offset) * camera.scale + 2
-            guard high.x > 0, high.y > 0, low.x < limit.x, low.y < limit.y else { continue }
+        for (n, entry) in entries.enumerated() {
+            guard case .run(let run) = entry.step else { continue }
+            var low = SIMD2<Double>(repeating: .infinity), high = -low
+            for chunk in run.chunks {
+                let (a, b) = pixels(chunk.geometry, entry.transform, widest: chunk.widest, camera: camera)
+                if b.x > 0, b.y > 0, a.x < limit.x, a.y < limit.y { (low, high) = (simd_min(low, a), simd_max(high, b)) }
+            }
+            guard low.x < high.x, low.y < high.y else { continue }
             let box = SIMD2<Int>(simd_max(low, .zero).rounded(.down))
             let size = SIMD2<Int>(simd_min(high, limit).rounded(.up)) &- box
             guard size.x > 0, size.y > 0 else { continue }
@@ -625,14 +762,26 @@ final class OverlayRenderer {
             }
             guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { continue }
             for p in placed where p.page == index {
-                guard case .run(let run) = steps[p.step] else { continue }
+                guard case .run(let run) = entries[p.step].step else { continue }
                 draw(
-                    run, placement: p, camera: camera, viewport: SIMD2<Float>(Float(width), Float(height)),
-                    sampled: sampled[index], encoder)
+                    run, entries[p.step].transform, placement: p, camera: camera,
+                    viewport: SIMD2<Float>(Float(width), Float(height)), sampled: sampled[index], encoder)
                 placements[p.step] = p
             }
             encoder.endEncoding()
         }
+    }
+
+    /// Where the geometry lands on the target.
+    private func pixels(
+        _ g: Geometry, _ transform: Affine, widest: Double, camera: CanvasCamera
+    ) -> (SIMD2<Double>, SIMD2<Double>) {
+        guard g.low.x <= g.high.x else { return (SIMD2(repeating: .infinity), -SIMD2(repeating: .infinity)) }
+        let (low, high) = transform.bounds(g.low, g.high)
+        return (
+            ((low - widest) * camera.zoom - camera.offset) * camera.scale - 1,
+            ((high + widest) * camera.zoom - camera.offset) * camera.scale + 1
+        )
     }
 
     private func makePages(_ count: Int, width: Int, height: Int, sampled: Bool) -> Bool {
@@ -664,18 +813,24 @@ final class OverlayRenderer {
     }
 
     private func draw(
-        _ run: Run, placement p: Placement, camera: CanvasCamera, viewport: SIMD2<Float>,
+        _ run: Run, _ transform: Affine, placement p: Placement, camera: CanvasCamera, viewport: SIMD2<Float>,
         sampled: Bool, _ encoder: any MTLRenderCommandEncoder
     ) {
         let z = camera.zoom * camera.scale
         let shift = SIMD2<Double>(p.slot &- p.box)
+        let slotLow = SIMD2<Float>(Float(p.slot.x), Float(p.slot.y))
+        let slotHigh = slotLow + SIMD2<Float>(Float(p.size.x), Float(p.size.y))
         encoder.setScissorRect(MTLScissorRect(x: p.slot.x, y: p.slot.y, width: p.size.x, height: p.size.y))
+        func set(_ uniform: Transform) {
+            var uniform = uniform
+            encoder.setVertexBytes(&uniform, length: MemoryLayout<Transform>.stride, index: 1)
+        }
         func use(_ g: Geometry) {
-            var uniform = Uniform(
-                scale: SIMD2(repeating: Float(z)),
-                translate: SIMD2<Float>((g.origin * camera.zoom - camera.offset) * camera.scale + shift),
-                viewport: viewport)
-            encoder.setVertexBytes(&uniform, length: MemoryLayout<Uniform>.stride, index: 1)
+            set(
+                Transform(
+                    x: SIMD2<Float>(transform.x * z), y: SIMD2<Float>(transform.y * z),
+                    t: SIMD2<Float>((transform.point(g.origin) * camera.zoom - camera.offset) * camera.scale + shift),
+                    viewport: viewport, pixels: Float(z)))
         }
         func fans(_ g: Geometry, _ fill: Fill) {
             encoder.setRenderPipelineState(fan)
@@ -684,12 +839,20 @@ final class OverlayRenderer {
             encoder.setVertexBuffer(g.vertices, offset: 0, index: 0)
             encoder.drawPrimitives(type: .triangle, vertexStart: fill.vertexStart, vertexCount: fill.vertexCount)
         }
+        /// A rectangle of the target.
         func quad(_ low: SIMD2<Float>, _ high: SIMD2<Float>, _ state: any MTLDepthStencilState, reference: UInt32) {
             var rect = SIMD4<Float>(low.x, low.y, high.x, high.y)
+            set(Transform(x: [1, 0], y: [0, 1], t: .zero, viewport: viewport, pixels: 1))
             encoder.setDepthStencilState(state)
             encoder.setStencilReferenceValue(reference)
             encoder.setVertexBytes(&rect, length: 16, index: 0)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        }
+        func test() {
+            guard sampled else { return }
+            // Nil is the state without tests.
+            encoder.setDepthStencilState(run.clips.isEmpty ? nil : clipped)
+            encoder.setStencilReferenceValue(0x80)
         }
 
         for (depth, clip) in run.clips.enumerated() {
@@ -697,43 +860,48 @@ final class OverlayRenderer {
             for fill in clip.fills { fans(clip, fill) }
             // Mark where the path is, over everything so that the rest is cleared.
             encoder.setRenderPipelineState(mark)
-            let all = SIMD2<Float>((run.bounds.min - clip.origin) - 4 / z), end = SIMD2<Float>((run.bounds.max - clip.origin) + 4 / z)
-            quad(all, end, depth == 0 ? clipMark : clipMarkNested, reference: 0x80)
+            quad(slotLow, slotHigh, depth == 0 ? clipMark : clipMarkNested, reference: 0x80)
         }
 
         for chunk in run.chunks {
             let g = chunk.geometry
+            let (low, high) = pixels(g, transform, widest: chunk.widest, camera: camera)
+            let a = SIMD2<Float>(low + shift), b = SIMD2<Float>(high + shift)
+            guard b.x > slotLow.x, b.y > slotLow.y, a.x < slotHigh.x, a.y < slotHigh.y else { continue }
             use(g)
             if g.segmentCount > 0 {
                 encoder.setRenderPipelineState(sampled ? segment : lines)
-                if sampled {
-                    // Nil is the state without tests.
-                    encoder.setDepthStencilState(run.clips.isEmpty ? nil : clipped)
-                    encoder.setStencilReferenceValue(0x80)
-                }
+                test()
                 encoder.setVertexBuffer(g.segments, offset: 0, index: 0)
                 encoder.setVertexBuffer(chunk.widths, offset: 0, index: 2)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: g.segmentCount)
             }
+            if g.boxCount > 0 {
+                encoder.setRenderPipelineState(sampled ? box : boxes)
+                test()
+                encoder.setVertexBuffer(g.boxes, offset: 0, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: g.boxCount)
+            }
             for fill in g.fills {
+                use(g)
                 fans(g, fill)
                 encoder.setRenderPipelineState(cover)
+                let at = transform.bounds(g.origin + SIMD2<Double>(fill.low), g.origin + SIMD2<Double>(fill.high))
                 quad(
-                    fill.low, fill.high, run.clips.isEmpty ? coverFree : coverClipped,
-                    reference: run.clips.isEmpty ? 0 : 0x80)
+                    SIMD2<Float>((at.0 * camera.zoom - camera.offset) * camera.scale + shift) - 1,
+                    SIMD2<Float>((at.1 * camera.zoom - camera.offset) * camera.scale + shift) + 1,
+                    run.clips.isEmpty ? coverFree : coverClipped, reference: run.clips.isEmpty ? 0 : 0x80)
             }
         }
-        if !run.clips.isEmpty, let g = run.chunks.first?.geometry {
+        if !run.clips.isEmpty {
             encoder.setRenderPipelineState(mark)
-            use(g)
-            let low = SIMD2<Float>((run.bounds.min - g.origin) - 4 / z), high = SIMD2<Float>((run.bounds.max - g.origin) + 4 / z)
-            quad(low, high, clipClear, reference: 0)
+            quad(slotLow, slotHigh, clipClear, reference: 0)
         }
     }
 
     /// Composite the masks and draw the rasters, in order. `anchor` is what `uniform` is relative to.
     func draw(_ encoder: any MTLRenderCommandEncoder, camera: CanvasCamera, anchor: SIMD2<Double>, viewport: SIMD2<Float>) {
-        guard !steps.isEmpty else { return }
+        guard !entries.isEmpty else { return }
         var pixels = Uniform(scale: [1, 1], translate: .zero, viewport: viewport)
         var document = Uniform(
             scale: SIMD2(repeating: Float(camera.zoom * camera.scale)),
@@ -745,8 +913,8 @@ final class OverlayRenderer {
             encoder.setFragmentTexture(texture, index: 0)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
         }
-        for (n, step) in steps.enumerated() {
-            switch step {
+        for (n, entry) in entries.enumerated() {
+            switch entry.step {
             case .run(let run):
                 guard let p = placements[n], p.page < pages.count else { continue }
                 var color = run.color
@@ -764,8 +932,9 @@ final class OverlayRenderer {
                 encoder.setRenderPipelineState(raster)
                 image(
                     ImageInstance(
-                        origin: SIMD2<Float>(SIMD2(t.4, t.5) - anchor), right: SIMD2<Float>(SIMD2(t.0, t.1) * w),
-                        down: SIMD2<Float>(SIMD2(t.2, t.3) * h), uvMin: .zero, uvMax: [1, 1]), texture, &document)
+                        origin: SIMD2<Float>(t.t - anchor), right: SIMD2<Float>(t.x * w),
+                        down: SIMD2<Float>(t.y * h), uvMin: .zero, uvMax: [1, 1]), texture, &document)
+            case .group: break
             }
         }
     }

@@ -222,10 +222,10 @@
 
         private func hover(_ event: NSEvent) {
             guard !controller.isPenDown else { return }
-            controller.input([sample(event, phase: PenPhase.hover)])
+            controller.input([sample(event, phase: MnotePenPhase_Hover)])
         }
 
-        func sample(_ event: NSEvent, phase: PenPhase) -> MnotePenSample {
+        func sample(_ event: NSEvent, phase: MnotePenPhase) -> MnotePenSample {
             let at = convert(event.locationInWindow, from: nil)
             let tablet = event.subtype == .tabletPoint
             let flags = event.modifierFlags
@@ -234,7 +234,7 @@
             if flags.contains(.control) || flags.contains(.command) { modifiers |= 2 }
             if flags.contains(.option) { modifiers |= 4 }
             // The trackpad and the mouse draw as a mouse.
-            let tool = tablet ? (Self.erasing ? PenTool.eraser : PenTool.pen) : PenTool.mouse
+            let tool = tablet ? (Self.erasing ? MnoteTool_Eraser : MnoteTool_Pen) : MnoteTool_Mouse
             return MnotePenSample(
                 time: event.timestamp, x: at.x, y: at.y, pressure: tablet ? Double(event.pressure) : 0.5,
                 tiltX: tablet ? event.tilt.x : 0, tiltY: tablet ? -event.tilt.y : 0, phase: phase, tool: tool,
@@ -368,7 +368,7 @@
             // Every tablet report counts while drawing.
             coalescing = NSEvent.isMouseCoalescingEnabled
             NSEvent.isMouseCoalescingEnabled = false
-            canvas.owner.input([canvas.sample(event, phase: PenPhase.down)])
+            canvas.owner.input([canvas.sample(event, phase: MnotePenPhase_Down)])
             recognized()
         }
 
@@ -392,7 +392,7 @@
             if mode == .pan {
                 canvas.owner.scroll(by: [last.x - at.x, last.y - at.y])
             } else {
-                canvas.owner.input([canvas.sample(event, phase: PenPhase.move)])
+                canvas.owner.input([canvas.sample(event, phase: MnotePenPhase_Move)])
             }
             last = at
             state = .changed
@@ -402,7 +402,7 @@
             guard let canvas, let mode, button == nil || button == self.button else { return }
             if mode == .draw {
                 if let event, !cancelled {
-                    canvas.owner.input([canvas.sample(event, phase: PenPhase.up)])
+                    canvas.owner.input([canvas.sample(event, phase: MnotePenPhase_Up)])
                 } else {
                     canvas.owner.cancelInput()
                 }

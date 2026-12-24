@@ -146,12 +146,12 @@ import UniformTypeIdentifiers
                     let p = (a + (b - a) * (Double(i) / Double(steps))) * zoom
                     samples.append(
                         MnotePenSample(
-                            time: t, x: p.x, y: p.y, pressure: 0.7, phase: samples.isEmpty ? .down : .move))
+                            time: t, x: p.x, y: p.y, pressure: 0.7, phase: samples.isEmpty ? MnotePenPhase_Down : MnotePenPhase_Move))
                     t += 0.008
                 }
             }
             let last = points.last! * zoom
-            if lift { samples.append(MnotePenSample(time: t, x: last.x, y: last.y, pressure: 0.7, phase: .up)) }
+            if lift { samples.append(MnotePenSample(time: t, x: last.x, y: last.y, pressure: 0.7, phase: MnotePenPhase_Up)) }
             document.push(samples)
         }
 

@@ -18,17 +18,17 @@ public nonisolated struct PenQueue {
             // One bad value would make the engine reject the whole batch.
             guard sample.time_s.isFinite, sample.x.isFinite, sample.y.isFinite else { continue }
             if !sample.pressure.isFinite { sample.pressure = 0.5 }
-            switch PenPhase(rawValue: sample.phase) {
-            case .down:
+            switch MnotePenPhase(rawValue: sample.phase) {
+            case MnotePenPhase_Down:
                 // A lost release must not merge two strokes.
-                if isDown, let last { pending.append(last.with(phase: PenPhase.cancel)) }
+                if isDown, let last { pending.append(last.with(phase: MnotePenPhase_Cancel)) }
                 isDown = true
-            case .move:
-                if !isDown { sample.phase = PenPhase.hover.rawValue }
-            case .up:
+            case MnotePenPhase_Move:
+                if !isDown { sample.phase = MnotePenPhase_Hover.rawValue }
+            case MnotePenPhase_Up:
                 if !isDown { continue }
                 isDown = false
-            case .cancel:
+            case MnotePenPhase_Cancel:
                 // Ends a stroke, or a hover preview.
                 if !isDown && !isHovering { continue }
                 isDown = false
@@ -41,13 +41,13 @@ public nonisolated struct PenQueue {
         }
     }
 
-    private var isHovering: Bool { last?.phase == PenPhase.hover.rawValue }
+    private var isHovering: Bool { last?.phase == MnotePenPhase_Hover.rawValue }
 
     /// End a stroke in progress without committing it, or the hover preview.
     public mutating func cancel(time: Double) {
         guard isDown || isHovering, var sample = last else { return }
         sample.time_s = time
-        append([sample.with(phase: PenPhase.cancel)])
+        append([sample.with(phase: MnotePenPhase_Cancel)])
     }
 
     /// Hand over as much as `push` takes. It returns how many samples it accepted, oldest first.
@@ -67,34 +67,25 @@ public nonisolated struct PenQueue {
         // A document which takes nothing must not grow the queue without bound.
         if pending.count > 4 * Self.batchLimit {
             pending.removeAll {
-                $0.phase == PenPhase.move.rawValue || $0.phase == PenPhase.hover.rawValue
+                $0.phase == MnotePenPhase_Move.rawValue || $0.phase == MnotePenPhase_Hover.rawValue
             }
         }
         return pending.isEmpty
     }
 }
 
-/// `MnotePenSample.phase`. The C enum's type name is ambiguous in Swift, hence this copy.
-public nonisolated enum PenPhase: UInt8, Sendable {
-    case down, move, up, hover, cancel
-}
-
-/// `MnotePenSample.tool`.
-public nonisolated enum PenTool: UInt8, Sendable {
-    case pen, eraser, mouse, touch
-}
 
 nonisolated extension MnotePenSample {
     public init(
         time: Double, x: Double, y: Double, pressure: Double = 0.5, tiltX: Double = 0, tiltY: Double = 0,
-        phase: PenPhase, tool: PenTool = .pen, modifiers: UInt8 = 0
+        phase: MnotePenPhase, tool: MnoteTool = MnoteTool_Pen, modifiers: UInt8 = 0
     ) {
         self.init(
             time_s: time, x: x, y: y, pressure: pressure, tilt_x: tiltX, tilt_y: tiltY,
             phase: phase.rawValue, tool: tool.rawValue, modifiers: modifiers)
     }
 
-    func with(phase: PenPhase) -> MnotePenSample {
+    func with(phase: MnotePenPhase) -> MnotePenSample {
         var sample = self
         sample.phase = phase.rawValue
         return sample
@@ -140,11 +131,11 @@ public nonisolated struct PenRecording: Codable, Sendable {
             for i in 0..<samplesPerStroke {
                 let u = Double(i) / Double(samplesPerStroke - 1)
                 let phase =
-                    i == 0 ? PenPhase.down : i == samplesPerStroke - 1 ? PenPhase.up : PenPhase.move
+                    i == 0 ? MnotePenPhase_Down : i == samplesPerStroke - 1 ? MnotePenPhase_Up : MnotePenPhase_Move
                 recording.samples.append(
                     Sample(
                         t: t, x: x + u * 220, y: y + sin(u * 28) * 14, p: 0.2 + 0.7 * sin(u * .pi),
-                        tx: 0, ty: 0, phase: phase.rawValue, tool: PenTool.pen.rawValue,
+                        tx: 0, ty: 0, phase: phase.rawValue, tool: MnoteTool_Pen.rawValue,
                         modifiers: 0))
                 t += 1 / rate
             }
