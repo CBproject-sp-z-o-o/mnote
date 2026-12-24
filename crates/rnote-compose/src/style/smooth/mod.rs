@@ -17,11 +17,13 @@ use p2d::bounding_volume::{Aabb, BoundingVolume};
 
 impl Composer<SmoothOptions> for Line {
     fn composed_bounds(&self, options: &SmoothOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width * 0.5)
+        self.bounds().loosened(options.stroke_width.max(0.0) * 0.5)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &SmoothOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
         let line = self.outline_path();
 
         if let Some(stroke_color) = options.stroke_color {
@@ -33,18 +35,20 @@ impl Composer<SmoothOptions> for Line {
                 &options.piet_stroke_style,
             );
         }
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<SmoothOptions> for Arrow {
     fn composed_bounds(&self, options: &SmoothOptions) -> Aabb {
         self.internal_compute_bounds(Some(options.stroke_width))
-            .loosened(options.stroke_width)
+            .loosened(options.stroke_width.max(0.0))
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &SmoothOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
 
         if let Some(stroke_color) = options.stroke_color {
             let arrow = self.to_kurbo(Some(options.stroke_width));
@@ -56,17 +60,19 @@ impl Composer<SmoothOptions> for Arrow {
             );
         }
 
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<SmoothOptions> for Rectangle {
     fn composed_bounds(&self, options: &SmoothOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width * 0.5)
+        self.bounds().loosened(options.stroke_width.max(0.0) * 0.5)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &SmoothOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
         let shape = self.outline_path();
 
         if let Some(fill_color) = options.fill_color {
@@ -83,17 +89,19 @@ impl Composer<SmoothOptions> for Rectangle {
                 &options.piet_stroke_style,
             );
         }
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<SmoothOptions> for Ellipse {
     fn composed_bounds(&self, options: &SmoothOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width * 0.5)
+        self.bounds().loosened(options.stroke_width.max(0.0) * 0.5)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &SmoothOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
         let ellipse = self.outline_path();
 
         if let Some(fill_color) = options.fill_color {
@@ -110,17 +118,19 @@ impl Composer<SmoothOptions> for Ellipse {
                 &options.piet_stroke_style,
             );
         }
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<SmoothOptions> for QuadraticBezier {
     fn composed_bounds(&self, options: &SmoothOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width * 0.5)
+        self.bounds().loosened(options.stroke_width.max(0.0) * 0.5)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &SmoothOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
         let quadbez = self.outline_path();
 
         if let Some(fill_color) = options.fill_color {
@@ -137,17 +147,19 @@ impl Composer<SmoothOptions> for QuadraticBezier {
                 &options.piet_stroke_style,
             );
         }
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<SmoothOptions> for CubicBezier {
     fn composed_bounds(&self, options: &SmoothOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width * 0.5)
+        self.bounds().loosened(options.stroke_width.max(0.0) * 0.5)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &SmoothOptions) {
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
         let cubbez = self.outline_path();
 
         if let Some(fill_color) = options.fill_color {
@@ -164,13 +176,13 @@ impl Composer<SmoothOptions> for CubicBezier {
                 &options.piet_stroke_style,
             );
         }
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 
 impl Composer<SmoothOptions> for Polyline {
     fn composed_bounds(&self, options: &SmoothOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width * 0.5)
+        self.bounds().loosened(options.stroke_width.max(0.0) * 0.5)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &SmoothOptions) {
@@ -204,7 +216,7 @@ impl Composer<SmoothOptions> for Polyline {
 
 impl Composer<SmoothOptions> for Polygon {
     fn composed_bounds(&self, options: &SmoothOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width * 0.5)
+        self.bounds().loosened(options.stroke_width.max(0.0) * 0.5)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &SmoothOptions) {
@@ -243,7 +255,7 @@ impl Composer<SmoothOptions> for Polygon {
 
 impl Composer<SmoothOptions> for PenPath {
     fn composed_bounds(&self, options: &SmoothOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width * 0.5)
+        self.bounds().loosened(options.stroke_width.max(0.0) * 0.5)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &SmoothOptions) {
@@ -255,7 +267,9 @@ impl Composer<SmoothOptions> for PenPath {
         let mut single_pos = true;
         let mut prev = self.start;
 
-        cx.save().unwrap();
+        if cx.save().is_err() {
+            return;
+        }
 
         for seg in self.segments.iter() {
             if seg.end().pos == self.start.pos {
@@ -365,7 +379,7 @@ impl Composer<SmoothOptions> for PenPath {
             );
         }
 
-        cx.restore().unwrap();
+        let _ = cx.restore();
     }
 }
 

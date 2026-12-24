@@ -84,7 +84,8 @@ impl StrokeStore {
 
     pub(crate) fn update_chrono_to_last(&mut self, key: StrokeKey) {
         if let Some(chrono_comp) = Arc::make_mut(&mut self.chrono_components).get_mut(key) {
-            self.chrono_counter += 1;
+            // a file can hold any number here
+            self.chrono_counter = self.chrono_counter.saturating_add(1);
             Arc::make_mut(chrono_comp).t = self.chrono_counter;
         }
     }
@@ -111,20 +112,7 @@ impl StrokeStore {
     pub(super) fn sort_keys_chrono(&self, keys: &mut [StrokeKey]) {
         let chrono_components = &self.chrono_components;
         // Not in parallel: that would queue behind the renderings in the thread pool.
-        keys.sort_unstable_by(|&first, &second| {
-            if let Some(first_chrono) = chrono_components.get(first)
-                && let Some(second_chrono) = chrono_components.get(second)
-            {
-                let layer_order = first_chrono.layer.cmp(&second_chrono.layer);
-
-                if layer_order != std::cmp::Ordering::Equal {
-                    layer_order
-                } else {
-                    first_chrono.t.cmp(&second_chrono.t)
-                }
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        });
+        // A total order also for keys without a component, which an inconsistent file can have.
+        keys.sort_unstable_by_key(|&key| chrono_components.get(key).map(|c| (c.layer, c.t)));
     }
 }
