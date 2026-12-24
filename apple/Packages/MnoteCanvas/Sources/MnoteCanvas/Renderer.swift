@@ -1,4 +1,3 @@
-import CoreGraphics
 public import Metal
 import QuartzCore
 import MnoteEngine
@@ -12,7 +11,7 @@ private struct CameraUniform {
     var viewport: SIMD2<Float>
 }
 
-private struct ImageInstance {
+nonisolated struct ImageInstance {
     var origin, right, down: SIMD2<Float>
     var uvMin, uvMax: SIMD2<Float>
 }
@@ -72,6 +71,7 @@ public final class CanvasRenderer {
     private let queue: any MTLCommandQueue
     private let over, multiply, page, shape: any MTLRenderPipelineState
     let cache: TextureCache
+    private let budget: Int
 
     private var frame: (any CanvasFrame)?
     private var generation: UInt64 = 0
@@ -81,29 +81,16 @@ public final class CanvasRenderer {
     private var instances: (any MTLBuffer)?
     private var anchor = SIMD2<Double>.zero
     private var shown: [UInt64: [Placed]] = [:]
+    private var recentUploads: [(submission: UInt64, id: UInt64)] = []
+    private var lastCamera = CanvasCamera()
+    var lastSubmission: UInt64 { submitted }
+    var onCommandFailure: (() -> Void)?
 
     private var submitted: UInt64 = 0
     private let completed = Completed()
     private var staging: [(any MTLBuffer)?] = Array(repeating: nil, count: maxInFlight)
     private var scratch: [any MTLTexture] = []
-    private var overlay = Overlay()
-
-    /// The overlay on screen is from before the view moved: draw again.
-    private(set) var overlayDeferred = false
-
-    private struct Overlay {
-        var cost = 0.0
-        var cameraOffset = SIMD2<Double>.zero
-        var cameraZoom = 0.0
-        var cameraMoved = 0.0
-        var textures: [(any MTLTexture)?] = Array(repeating: nil, count: maxInFlight)
-        var index = 0
-        var seq: UInt64 = 0
-        var scale = 0.0
-        var region: DocumentRect?
-        var size = SIMD2<Int>.zero
-        var bytes = 0
-    }
+    private let overlay: OverlayRenderer
 
     /// Shown around the document.
     public var backgroundColor = SIMD4<Double>(0.88, 0.88, 0.89, 1)
@@ -113,7 +100,9 @@ public final class CanvasRenderer {
     var uploadSeconds = 0.003
 
     public private(set) var lastUploadedImages = 0
-    public var textureBytes: Int { cache.usedBytes + overlay.bytes }
+    public var textureBytes: Int {
+        cache.usedBytes + overlay.bytes + scratch.reduce(0) { $0 + $1.width * $1.height * 4 }
+    }
     public var evictions: Int { cache.evictions }
     public var hasPendingUploads: Bool { !uploads.isEmpty }
     public var lastGPUTime: Double { completed.gpuTime.withLock { $0 } }
@@ -132,6 +121,7 @@ public final class CanvasRenderer {
         }
         self.device = device
         self.queue = queue
+        budget = textureBudget
         cache = TextureCache(device: device, budget: textureBudget)
 
         let library = try device.makeLibrary(source: shaderSource, options: nil)
@@ -155,6 +145,7 @@ public final class CanvasRenderer {
         multiply = try pipeline("imageVertex", "imageFragment", source: .destinationColor)
         page = try pipeline("pageVertex", "pageFragment", source: .one)
         shape = try pipeline("shapeVertex", "shapeFragment", source: .one)
+        overlay = try OverlayRenderer(device: device, library: library, targetFormat: Self.colorPixelFormat)
     }
 
     // MARK: frames
@@ -165,6 +156,19 @@ public final class CanvasRenderer {
         drawListValid = false
 
         let view = frame.view
+        // Everything the next picture uses is marked before anything is uploaded, which may evict.
+        for image in UnsafeBufferPointer(start: view.images, count: view.image_count) {
+            _ = cache.use(image.id, generation: generation)
+        }
+        for placed in shown.values {
+            for image in placed { _ = cache.use(image.id, generation: generation) }
+        }
+        queueMissing(camera)
+    }
+
+    /// Queue the images of the frame which are not in the cache, visible ones first.
+    private func queueMissing(_ camera: CanvasCamera) {
+        guard let view = frame?.view else { return }
         let images = UnsafeBufferPointer(start: view.images, count: view.image_count)
         let viewport = camera.viewport
         var visible: [Int] = [], rest: [Int] = []
@@ -177,6 +181,25 @@ public final class CanvasRenderer {
         uploads = rest.reversed() + visible.reversed()
     }
 
+    /// The command buffer `submission` did not run: its uploads are not there.
+    func commandBufferFailed(_ submission: UInt64) {
+        for upload in recentUploads where upload.submission == submission {
+            cache.remove(upload.id, submission: submitted + 1)
+        }
+        recentUploads.removeAll { $0.submission == submission }
+        drawListValid = false
+        queueMissing(lastCamera)
+        onCommandFailure?()
+    }
+
+    /// Release what the next picture does not need, after a memory warning.
+    public func trim() {
+        cache.trim(generation: generation, submission: submitted + 1)
+        scratch = []
+        overlay.release()
+        staging = Array(repeating: nil, count: Self.maxInFlight)
+    }
+
     public func removeAll() {
         frame = nil
         uploads = []
@@ -184,6 +207,8 @@ public final class CanvasRenderer {
         shown = [:]
         instances = nil
         cache.removeAll()
+        overlay.release()
+        scratch = []
     }
 
     private static func corners(_ q: (Double, Double, Double, Double, Double, Double, Double, Double)) -> [SIMD2<Double>]
@@ -218,7 +243,6 @@ public final class CanvasRenderer {
         instances = nil
         guard let view = frame?.view else { return }
         let images = UnsafeBufferPointer(start: view.images, count: view.image_count)
-        anchor = [view.page.doc_bounds.x, view.page.doc_bounds.y]
 
         var data: [ImageInstance] = []
         data.reserveCapacity(images.count)
@@ -338,6 +362,7 @@ public final class CanvasRenderer {
             {
                 offset += (bytes + 255) & ~255
                 lastUploadedImages += 1
+                recentUploads.append((submitted + 1, image.id))
                 drawListValid = false
             }
         }
@@ -351,6 +376,16 @@ public final class CanvasRenderer {
         let done = completed.submission.withLock { $0 }
         guard submitted - done < Self.maxInFlight, let commandBuffer = queue.makeCommandBuffer() else { return nil }
         cache.reclaim(completed: done)
+        recentUploads.removeAll { $0.submission <= done }
+        lastCamera = camera
+        // Positions are stored as Float relative to a point near the view.
+        let near = (camera.viewport.min / 4096).rounded(.down) * 4096
+        if near != anchor {
+            anchor = near
+            drawListValid = false
+        }
+        // Masks and highlighter pages count against the same budget as the images.
+        cache.budget = budget - (textureBytes - cache.usedBytes)
         encodeUploads(commandBuffer)
         if !drawListValid { buildDrawList() }
 
@@ -364,6 +399,9 @@ public final class CanvasRenderer {
             viewport: viewport)
 
         let groups = encodeGroups(commandBuffer, uniform: uniform, camera: camera, target: target)
+        if let view = frame?.view {
+            overlay.prepare(view, camera: camera, width: target.width, height: target.height, commands: commandBuffer)
+        }
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
@@ -418,7 +456,7 @@ public final class CanvasRenderer {
                         params: [2, Float(0.75 * camera.scale), 0, 0]),
                     &uniform, encoder)
             }
-            drawOverlay(view, camera: camera, uniform: &uniform, encoder: encoder)
+            overlay.draw(encoder, camera: camera, anchor: anchor, viewport: viewport)
             if showsScrollIndicators { drawScrollIndicators(view, camera: camera, &uniform, encoder) }
         }
         encoder.endEncoding()
@@ -426,7 +464,10 @@ public final class CanvasRenderer {
         submitted += 1
         let number = submitted
         let completed = completed
-        commandBuffer.addCompletedHandler { @Sendable buffer in
+        commandBuffer.addCompletedHandler { @Sendable [weak self] buffer in
+            if buffer.status == .error {
+                Task { @MainActor in self?.commandBufferFailed(number) }
+            }
             completed.gpuTime.withLock { $0 = buffer.gpuEndTime - buffer.gpuStartTime }
             completed.submission.withLock { $0 = max($0, number) }
         }
@@ -447,7 +488,9 @@ public final class CanvasRenderer {
         _ encoder: any MTLRenderCommandEncoder
     ) {
         let p = view.page
-        let doc = DocumentRect(p.doc_bounds)
+        // Only the part in view: a quad much larger than the screen loses precision.
+        let doc = DocumentRect(p.doc_bounds).intersection(camera.viewport.insetBy(-16 / camera.zoom))
+        guard !doc.isEmpty else { return }
         func phase(_ period: SIMD2<Double>) -> SIMD2<Float> {
             guard period.x > 0, period.y > 0 else { return .zero }
             return SIMD2<Float>(anchor - period * (anchor / period).rounded(.down))
@@ -599,88 +642,6 @@ public final class CanvasRenderer {
                 drawQuad(quad.instance, texture: quad.texture, &pixels, encoder)
             }
         }
-    }
-
-    // MARK: overlay
-
-    private func drawOverlay(
-        _ view: MnoteFrameView, camera: CanvasCamera, uniform: inout CameraUniform,
-        encoder: any MTLRenderCommandEncoder
-    ) {
-        overlayDeferred = false
-        guard view.item_count > 0 else { return }
-        let now = CACurrentMediaTime()
-        if camera.offset != overlay.cameraOffset || camera.zoom != overlay.cameraZoom {
-            overlay.cameraOffset = camera.offset
-            overlay.cameraZoom = camera.zoom
-            overlay.cameraMoved = now
-        }
-        // A large overlay (thousands of selected strokes) takes tens of milliseconds to rasterize.
-        // While the view moves, the last one is shown where it was in the document.
-        if overlay.cost > 0.004, now - overlay.cameraMoved < 0.15 {
-            overlayDeferred = true
-            drawOverlayTexture(uniform: &uniform, encoder: encoder)
-            return
-        }
-        guard let bounds = OverlayRaster.bounds(view) else { return }
-        let viewport = camera.viewport
-        let visible = bounds.intersection(viewport)
-        guard !visible.isEmpty else { return }
-        let scale = camera.zoom * camera.scale
-
-        let stale =
-            overlay.seq != view.seq || overlay.scale != scale || overlay.region.map { !$0.contains(visible) } ?? true
-        if stale {
-            let margin = viewport.size * 0.1
-            var region = bounds.intersection(
-                DocumentRect(min: viewport.min - margin, max: viewport.max + margin))
-            region.min = (region.min * scale).rounded(.down) / scale
-            let size = SIMD2<Int>(
-                min(8192, Int(((region.max.x - region.min.x) * scale).rounded(.up))),
-                min(8192, Int(((region.max.y - region.min.y) * scale).rounded(.up))))
-            guard size.x > 0, size.y > 0,
-                let context = CGContext(
-                    data: nil, width: size.x, height: size.y, bitsPerComponent: 8, bytesPerRow: size.x * 4,
-                    space: OverlayRaster.space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            else { return }
-            context.translateBy(x: 0, y: CGFloat(size.y))
-            context.scaleBy(x: scale, y: -scale)
-            context.translateBy(x: -region.min.x, y: -region.min.y)
-            OverlayRaster.draw(view, in: context)
-
-            overlay.index = (overlay.index + 1) % Self.maxInFlight
-            var texture = overlay.textures[overlay.index]
-            if texture.map({ $0.width < size.x || $0.height < size.y }) ?? true {
-                let d = MTLTextureDescriptor.texture2DDescriptor(
-                    pixelFormat: .rgba8Unorm, width: (size.x + 255) & ~255, height: (size.y + 255) & ~255,
-                    mipmapped: false)
-                d.usage = .shaderRead
-                texture = device.makeTexture(descriptor: d)
-                overlay.textures[overlay.index] = texture
-                overlay.bytes = overlay.textures.reduce(0) { $0 + ($1.map { $0.width * $0.height * 4 } ?? 0) }
-            }
-            guard let texture, let data = context.data else { return }
-            texture.replace(
-                region: MTLRegionMake2D(0, 0, size.x, size.y), mipmapLevel: 0, withBytes: data, bytesPerRow: size.x * 4)
-            overlay.seq = view.seq
-            overlay.scale = scale
-            overlay.region = region
-            overlay.size = size
-            overlay.cost = CACurrentMediaTime() - now
-        }
-        drawOverlayTexture(uniform: &uniform, encoder: encoder)
-    }
-
-    private func drawOverlayTexture(uniform: inout CameraUniform, encoder: any MTLRenderCommandEncoder) {
-        guard let region = overlay.region, let texture = overlay.textures[overlay.index] else { return }
-        let instance = ImageInstance(
-            origin: SIMD2<Float>(region.min - anchor), right: [Float(Double(overlay.size.x) / overlay.scale), 0],
-            down: [0, Float(Double(overlay.size.y) / overlay.scale)], uvMin: .zero,
-            uvMax: [
-                Float(overlay.size.x) / Float(texture.width), Float(overlay.size.y) / Float(texture.height),
-            ])
-        encoder.setRenderPipelineState(over)
-        drawQuad(instance, texture: texture, &uniform, encoder)
     }
 
     private func drawScrollIndicators(

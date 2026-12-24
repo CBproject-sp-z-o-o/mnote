@@ -220,6 +220,29 @@ final class TextureCache {
         }
     }
 
+    /// Forget an image. `submission` is the command buffer being encoded.
+    func remove(_ id: UInt64, submission: UInt64) {
+        guard let entry = entries.removeValue(forKey: id) else { return }
+        if let page = entry.page, let slot = entry.slot {
+            retired.append((submission, page, slot))
+        } else {
+            separateBytes -= entry.size.x * entry.size.y * 4
+        }
+    }
+
+    /// Evict everything which `generation` does not use.
+    func trim(generation: UInt64, submission: UInt64) {
+        for (id, entry) in entries where entry.lastUse < generation {
+            remove(id, submission: submission)
+            evictions += 1
+        }
+        let used = Set(entries.values.compactMap(\.page))
+        for key in pages.keys where !used.contains(key) {
+            pages[key] = nil
+            retired.removeAll { $0.page == key }
+        }
+    }
+
     func removeAll() {
         entries = [:]
         pages = [:]

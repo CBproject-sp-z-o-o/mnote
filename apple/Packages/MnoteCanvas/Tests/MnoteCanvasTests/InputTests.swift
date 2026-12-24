@@ -57,8 +57,8 @@ private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compact
             sample(.up, 0), sample(.move, 1), sample(.cancel, 2), sample(.down, 3), sample(.hover, 4),
             sample(.down, 5), sample(.up, 6),
         ])
-        // Orphans dropped, moves without a down are hovering, a lost release cancels.
-        #expect(phases(queue.pending) == [.hover, .down, .cancel, .down, .up])
+        // Orphans dropped, moves without a down are hovering, cancel ends a hover, a lost release cancels.
+        #expect(phases(queue.pending) == [.hover, .cancel, .down, .cancel, .down, .up])
     }
 
     @Test func cancelOnlyWhileDown() {
@@ -107,5 +107,17 @@ private func phases(_ samples: [MnotePenSample]) -> [PenPhase] { samples.compact
         #expect(got.map(\.time_s) == got.map(\.time_s).sorted())
         #expect(got.filter { $0.phase == PenPhase.down.rawValue }.count == 2)
         #expect(got.filter { $0.phase == PenPhase.up.rawValue }.count == 2)
+    }
+}
+
+@Suite struct HoverCancelTests {
+    /// Item 8: a hover preview is ended by cancel.
+    @Test func cancelPassesWhileHovering() {
+        var queue = PenQueue()
+        queue.append([MnotePenSample(time: 1, x: 0, y: 0, phase: .hover)])
+        queue.cancel(time: 2)
+        queue.cancel(time: 3)
+        #expect(queue.pending.map(\.phase) == [PenPhase.hover.rawValue, PenPhase.cancel.rawValue])
+        #expect(!queue.isDown)
     }
 }

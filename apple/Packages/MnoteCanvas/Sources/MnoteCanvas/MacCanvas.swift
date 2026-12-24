@@ -16,7 +16,8 @@
         /// Display refreshes without anything to draw. The link stays on for a moment: pausing it between
         /// two scroll events drops frames.
         private var idleTicks = 0
-        fileprivate var erasing = false
+        /// The eraser end of the tablet pen is near. A property of the device, shared by all canvases.
+        private static var erasing = false
         private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 
         init(controller: CanvasController) {
@@ -53,9 +54,7 @@
 
         func attach(_ next: CanvasController) {
             guard next !== controller else { return }
-            controller.cancelInput()
-            controller.host = nil
-            controller.onOptionsChange = nil
+            release()
             controller = next
             connect()
         }
@@ -70,9 +69,18 @@
             setNeedsRender()
         }
 
-        func detach() {
+        /// Give up the controller, unless a newer view has taken it over already.
+        private func release() {
+            input.abort()
+            guard controller.host === self else { return }
             controller.cancelInput()
             controller.host = nil
+            controller.onOptionsChange = nil
+        }
+
+        func detach() {
+            release()
+            NotificationCenter.default.removeObserver(self)
             link?.invalidate()
             link = nil
             hudTimer?.invalidate()
@@ -91,6 +99,7 @@
             }
             controller.host = self
             updateSize()
+            observeInterruptions()
             if link == nil {
                 // The view's display link, not CAMetalDisplayLink: measured at 60 Hz, that one aims three
                 // refreshes ahead whatever latency is asked for.
@@ -100,8 +109,8 @@
                 self.link = link
             }
             if proximityMonitor == nil {
-                proximityMonitor = NSEvent.addLocalMonitorForEvents(matching: .tabletProximity) { [weak self] event in
-                    self?.proximity(event)
+                proximityMonitor = NSEvent.addLocalMonitorForEvents(matching: .tabletProximity) { event in
+                    Self.proximity(event)
                     return event
                 }
             }
@@ -147,6 +156,26 @@
             link?.isPaused = false
         }
 
+        // MARK: interruptions
+
+        /// The release of a button may never arrive after any of these.
+        private func observeInterruptions() {
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            for name in [
+                NSWindow.didResignKeyNotification, NSWindow.willBeginSheetNotification, NSWindow.willCloseNotification,
+            ] {
+                center.addObserver(self, selector: #selector(interrupted), name: name, object: window)
+            }
+            center.addObserver(
+                self, selector: #selector(interrupted), name: NSApplication.didResignActiveNotification, object: nil)
+        }
+
+        @objc private func interrupted() {
+            input.abort()
+            controller.cancelInput()
+        }
+
         // MARK: overlay
 
         private func updateHUD() {
@@ -176,14 +205,18 @@
 
         // MARK: pointer
 
-        private func proximity(_ event: NSEvent) {
-            guard event.window === window else { return }
+        /// Not filtered by window: a pen leaving elsewhere must not leave the eraser on.
+        private static func proximity(_ event: NSEvent) {
             erasing = event.isEnteringProximity && event.pointingDeviceType == .eraser
         }
 
-        override func tabletProximity(with event: NSEvent) { proximity(event) }
+        override func tabletProximity(with event: NSEvent) { Self.proximity(event) }
 
         override func mouseMoved(with event: NSEvent) { hover(event) }
+
+        override func mouseExited(with event: NSEvent) {
+            if !controller.isPenDown { controller.cancelInput() }
+        }
 
         private func hover(_ event: NSEvent) {
             guard !controller.isPenDown else { return }
@@ -199,7 +232,7 @@
             if flags.contains(.control) || flags.contains(.command) { modifiers |= 2 }
             if flags.contains(.option) { modifiers |= 4 }
             // The trackpad and the mouse draw as a mouse.
-            let tool = tablet ? (erasing ? PenTool.eraser : PenTool.pen) : PenTool.mouse
+            let tool = tablet ? (Self.erasing ? PenTool.eraser : PenTool.pen) : PenTool.mouse
             return MnotePenSample(
                 time: event.timestamp, x: at.x, y: at.y, pressure: tablet ? Double(event.pressure) : 0.5,
                 tiltX: tablet ? event.tilt.x : 0, tiltY: tablet ? -event.tilt.y : 0, phase: phase, tool: tool,
@@ -278,6 +311,8 @@
         private enum Mode { case draw, pan }
         private weak var canvas: MacCanvas?
         private var mode: Mode?
+        /// The button which began the stroke or the pan, only its release ends it.
+        private var button = 0
         private var last: NSPoint = .zero
         private var coalescing: Bool?
 
@@ -296,16 +331,30 @@
         }
 
         private func begin(_ event: NSEvent, button: Int) {
-            guard mode == nil, let canvas else { return }
+            guard let canvas else { return }
+            if mode != nil {
+                // Another button while one is held does nothing. The primary one cannot be pressed twice:
+                // its release, or that of the other, got lost.
+                guard button == 0 else { return }
+                canvas.owner.cancelInput()
+                restore()
+                mode = nil
+            }
+            let tablet = event.subtype == .tabletPoint
+            // A barrel button pressed while the pen hovers is a shortcut, not a stroke.
+            if tablet && button != 0 && event.pressure <= 0 {
+                canvas.owner.onShortcut?(button == 1 ? .stylusPrimaryButton : .stylusSecondaryButton)
+                return
+            }
+            self.button = button
             last = canvas.convert(event.locationInWindow, from: nil)
             canvas.window?.makeFirstResponder(canvas)
             canvas.owner.stopInertia()
-            let tablet = event.subtype == .tabletPoint
             // Middle drag and option drag move the view.
             if !tablet && (button == 2 || event.modifierFlags.contains(.option)) {
                 mode = .pan
                 canvas.owner.isGesturing = true
-                state = .began
+                recognized()
                 return
             }
             if button == 1 {
@@ -318,11 +367,25 @@
             coalescing = NSEvent.isMouseCoalescingEnabled
             NSEvent.isMouseCoalescingEnabled = false
             canvas.owner.input([canvas.sample(event, phase: PenPhase.down)])
-            state = .began
+            recognized()
         }
 
-        private func move(_ event: NSEvent) {
-            guard let canvas, let mode else { return }
+        private func recognized() {
+            state = state == .possible ? .began : .changed
+        }
+
+        /// Cancel whatever is going on, from outside of event handling.
+        func abort() {
+            guard mode != nil else { return }
+            if mode == .draw { canvas?.owner.cancelInput() }
+            mode = nil
+            restore()
+            isEnabled = false
+            isEnabled = true
+        }
+
+        private func move(_ event: NSEvent, button: Int) {
+            guard let canvas, let mode, button == self.button else { return }
             let at = canvas.convert(event.locationInWindow, from: nil)
             if mode == .pan {
                 canvas.owner.scroll(by: [last.x - at.x, last.y - at.y])
@@ -333,8 +396,8 @@
             state = .changed
         }
 
-        private func finish(_ event: NSEvent?, cancelled: Bool) {
-            guard let canvas, let mode else { return }
+        private func finish(_ event: NSEvent?, button: Int? = nil, cancelled: Bool = false) {
+            guard let canvas, let mode, button == nil || button == self.button else { return }
             if mode == .draw {
                 if let event, !cancelled {
                     canvas.owner.input([canvas.sample(event, phase: PenPhase.up)])
@@ -363,12 +426,12 @@
         override func mouseDown(with event: NSEvent) { begin(event, button: 0) }
         override func rightMouseDown(with event: NSEvent) { begin(event, button: 1) }
         override func otherMouseDown(with event: NSEvent) { begin(event, button: 2) }
-        override func mouseDragged(with event: NSEvent) { move(event) }
-        override func rightMouseDragged(with event: NSEvent) { move(event) }
-        override func otherMouseDragged(with event: NSEvent) { move(event) }
-        override func mouseUp(with event: NSEvent) { finish(event, cancelled: false) }
-        override func rightMouseUp(with event: NSEvent) { finish(event, cancelled: false) }
-        override func otherMouseUp(with event: NSEvent) { finish(event, cancelled: false) }
+        override func mouseDragged(with event: NSEvent) { move(event, button: 0) }
+        override func rightMouseDragged(with event: NSEvent) { move(event, button: 1) }
+        override func otherMouseDragged(with event: NSEvent) { move(event, button: 2) }
+        override func mouseUp(with event: NSEvent) { finish(event, button: 0) }
+        override func rightMouseUp(with event: NSEvent) { finish(event, button: 1) }
+        override func otherMouseUp(with event: NSEvent) { finish(event, button: 2) }
         override func mouseCancelled(with event: NSEvent) { finish(nil, cancelled: true) }
     }
 #endif

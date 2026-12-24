@@ -1,12 +1,10 @@
+#if os(macOS)
 import CoreGraphics
 import Foundation
 import MnoteEngine
-import simd
 
-/// Rasterizes the overlay display list with CoreGraphics, into premultiplied sRGB.
-///
-/// Its ceiling: an overlay spanning the whole screen, redrawn every frame, costs a few
-/// milliseconds of CPU. Only the bounds of the overlay are drawn.
+/// The overlay drawn by CoreGraphics, the reference for the GPU drawing.
+/// `grouped`: items of one colour are drawn opaque into one layer, which then gets the colour's alpha.
 nonisolated enum OverlayRaster {
     static func path(_ elements: UnsafeBufferPointer<MnotePathElement>) -> CGPath {
         let path = CGMutablePath()
@@ -31,29 +29,6 @@ nonisolated enum OverlayRaster {
         return .init(start: base + start, count: length)
     }
 
-    /// The document area the overlay covers, nil if it draws nothing.
-    static func bounds(_ view: MnoteFrameView) -> DocumentRect? {
-        var result: DocumentRect?
-        func add(_ rect: DocumentRect) { result = result?.union(rect) ?? rect }
-        for item in UnsafeBufferPointer(start: view.items, count: view.item_count) {
-            switch item.kind {
-            case MnoteOverlayKind_Fill.rawValue, MnoteOverlayKind_Stroke.rawValue:
-                let box = path(slice(view.path, view.path_count, item.path_start, item.path_len)).boundingBox
-                guard !box.isNull else { continue }
-                let grow = item.kind == MnoteOverlayKind_Stroke.rawValue ? item.stroke_width * 2 : 0
-                add(DocumentRect(min: [box.minX, box.minY], max: [box.maxX, box.maxY]).insetBy(-grow))
-            case MnoteOverlayKind_Raster.rawValue:
-                guard let rasters = view.rasters, item.raster < view.raster_count else { continue }
-                let r = rasters[item.raster]
-                let t = transform(r)
-                let box = CGRect(x: 0, y: 0, width: Int(r.width), height: Int(r.height)).applying(t)
-                add(DocumentRect(min: [box.minX, box.minY], max: [box.maxX, box.maxY]))
-            default: break
-            }
-        }
-        return result
-    }
-
     private static func transform(_ r: MnoteRaster) -> CGAffineTransform {
         let t = r.transform
         return CGAffineTransform(a: t.0, b: t.1, c: t.2, d: t.3, tx: t.4, ty: t.5)
@@ -66,18 +41,39 @@ nonisolated enum OverlayRaster {
     static let space = CGColorSpace(name: CGColorSpace.sRGB)!
 
     /// Draw into `context`, whose user space is document coordinates with y down.
-    static func draw(_ view: MnoteFrameView, in context: CGContext) {
+    static func draw(_ view: MnoteFrameView, in context: CGContext, grouped: Bool) {
         var clips = 0
+        var layer: MnoteColor?
+        func close() {
+            guard layer != nil else { return }
+            context.endTransparencyLayer()
+            context.restoreGState()
+            layer = nil
+        }
+        func opaque(_ c: MnoteColor) -> CGColor {
+            guard grouped else { return color(c) }
+            if layer.map({ $0.r != c.r || $0.g != c.g || $0.b != c.b || $0.a != c.a }) ?? true {
+                close()
+                context.saveGState()
+                context.setAlpha(CGFloat(c.a))
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+                layer = c
+            }
+            return color(MnoteColor(r: c.r, g: c.g, b: c.b, a: 1))
+        }
         for item in UnsafeBufferPointer(start: view.items, count: view.item_count) {
+            if item.kind != MnoteOverlayKind_Fill.rawValue && item.kind != MnoteOverlayKind_Stroke.rawValue { close() }
             let shape = { path(slice(view.path, view.path_count, item.path_start, item.path_len)) }
             switch item.kind {
             case MnoteOverlayKind_Fill.rawValue:
+                let c = opaque(item.color)
                 context.addPath(shape())
-                context.setFillColor(color(item.color))
+                context.setFillColor(c)
                 context.fillPath(using: item.even_odd == 1 ? .evenOdd : .winding)
             case MnoteOverlayKind_Stroke.rawValue:
+                let c = opaque(item.color)
                 context.addPath(shape())
-                context.setStrokeColor(color(item.color))
+                context.setStrokeColor(c)
                 context.setLineWidth(item.stroke_width)
                 context.setMiterLimit(item.miter_limit)
                 context.setLineCap(item.cap == 1 ? .round : item.cap == 2 ? .square : .butt)
@@ -106,6 +102,7 @@ nonisolated enum OverlayRaster {
             default: break
             }
         }
+        close()
         while clips > 0 {
             context.restoreGState()
             clips -= 1
@@ -130,3 +127,4 @@ nonisolated enum OverlayRaster {
         context.restoreGState()
     }
 }
+#endif

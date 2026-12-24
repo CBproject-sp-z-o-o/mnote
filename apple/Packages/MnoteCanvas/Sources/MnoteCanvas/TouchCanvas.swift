@@ -73,9 +73,7 @@
 
         func attach(_ next: CanvasController) {
             guard next !== controller else { return }
-            controller.cancelInput()
-            controller.host = nil
-            controller.onOptionsChange = nil
+            release()
             controller = next
             connect()
         }
@@ -90,9 +88,17 @@
             setNeedsRender()
         }
 
-        func detach() {
+        /// Give up the controller, unless a newer view has taken it over already.
+        private func release() {
+            stroke = nil
+            guard controller.host === self else { return }
             controller.cancelInput()
             controller.host = nil
+            controller.onOptionsChange = nil
+        }
+
+        func detach() {
+            release()
             link.isEnabled = false
             hudTimer?.invalidate()
             hudTimer = nil
@@ -375,7 +381,12 @@
         }
 
         @objc private func hovered(_ recognizer: UIHoverGestureRecognizer) {
-            guard stroke == nil, recognizer.state == .began || recognizer.state == .changed else { return }
+            guard stroke == nil else { return }
+            guard recognizer.state == .began || recognizer.state == .changed else {
+                // The pencil or pointer left: end the preview.
+                controller.cancelInput()
+                return
+            }
             let at = recognizer.location(in: self)
             controller.input([
                 MnotePenSample(

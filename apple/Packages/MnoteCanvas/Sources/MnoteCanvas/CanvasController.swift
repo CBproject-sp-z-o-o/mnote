@@ -3,6 +3,10 @@ public import Metal
 public import MnoteEngine
 import simd
 
+#if os(iOS)
+    import UIKit
+#endif
+
 /// The view a controller draws into.
 protocol CanvasHost: AnyObject {
     /// Call `render` for the next display frame.
@@ -47,6 +51,11 @@ public final class CanvasController {
 
     // MARK: state
 
+    #if os(macOS)
+        private var memoryPressure: (any DispatchSourceMemoryPressure)?
+    #else
+        private var memoryWarning: (any NSObjectProtocol)?
+    #endif
     private var sync = CameraSync()
     private var limits: ScrollLimits?
     private var pageFormat = SIMD2<Double>(0, 0)
@@ -67,6 +76,29 @@ public final class CanvasController {
     public init(source: any CanvasSource, textureBudget: Int = CanvasRenderer.defaultBudget) throws {
         self.source = source
         renderer = try CanvasRenderer(textureBudget: textureBudget)
+        renderer.onCommandFailure = { [weak self] in self?.requestRender() }
+        watchMemory()
+    }
+
+    private func watchMemory() {
+        #if os(macOS)
+            let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+            source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.renderer.trim() } }
+            source.activate()
+            memoryPressure = source
+        #else
+            memoryWarning = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.renderer.trim() } }
+        #endif
+    }
+
+    isolated deinit {
+        #if os(macOS)
+            memoryPressure?.cancel()
+        #else
+            if let memoryWarning { NotificationCenter.default.removeObserver(memoryWarning) }
+        #endif
     }
 
     /// A frame has been loaded and the camera is valid.
@@ -270,7 +302,7 @@ public final class CanvasController {
             statistics.frames += 1
         }
         let needsMore =
-            commandBuffer == nil || renderer.hasPendingUploads || renderer.overlayDeferred || inertia != nil || animating
+            commandBuffer == nil || renderer.hasPendingUploads || inertia != nil || animating
             || !queue.pending.isEmpty || queue.isDown
         return RenderResult(commandBuffer: commandBuffer, needsMore: needsMore, sampleTimes: times)
     }
