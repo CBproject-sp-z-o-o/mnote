@@ -11,6 +11,7 @@ use rnote_engine::pens::PenStyle;
 use rnote_engine::pens::pensconfig::eraserconfig::EraserStyle;
 use rnote_engine::pens::pensconfig::selectorconfig::SelectorStyle;
 use rnote_engine::pens::pensconfig::toolsconfig::ToolStyle;
+use rnote_engine::strokes::resize::ImageSizeOption;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -152,6 +153,23 @@ fn a_brush_stroke_in_progress() {
     assert_ne!(s.saved(), three);
     let _ = s.engine.undo(Instant::now());
     assert_eq!(s.saved(), three);
+}
+
+#[test]
+fn a_stroke_with_something_recorded_meanwhile() {
+    let mut s = Session::with_strokes();
+    let _ = s.engine.select_all_strokes();
+    let content = s.engine.extract_selection_content().unwrap();
+    let _ = s.engine.deselect_all_strokes();
+    s.press(Vector2::new(100.0, 300.0), Vector2::new(400.0, 320.0));
+    let _ = s.engine.insert_stroke_content(
+        content,
+        Vector2::new(100.0, 400.0),
+        ImageSizeOption::RespectOriginalSize,
+    );
+    let _ = s.engine.discard_current_input();
+    // the four strokes and their pasted copies, not the one that was being drawn
+    assert_eq!(s.engine.take_snapshot().stroke_components.len(), 8);
 }
 
 #[test]

@@ -272,10 +272,15 @@ impl PenHolder {
             return widget_flags;
         };
 
-        // Something was recorded or undone during the input: that stays, only the pen is reset.
+        // Something else was recorded or undone during the input: that stays. Only the stroke being
+        // drawn is removed and the pen reset.
         if !engine_view.store.checkpoint_is_current(&checkpoint.store) {
+            if let Pen::Brush(brush) = &mut self.current_pen
+                && let Some(key) = brush.take_stroke()
+            {
+                widget_flags.store_modified |= engine_view.store.remove_stroke(key).is_some();
+            }
             widget_flags |= self.reinstall_pen_current_style(engine_view);
-            widget_flags.store_modified = false;
             widget_flags.redraw = true;
             return widget_flags;
         }
