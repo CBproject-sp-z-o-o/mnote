@@ -151,3 +151,15 @@ private let camera = MnoteCamera(
     #expect(made < .milliseconds(50))
     #expect(released < .milliseconds(5))
 }
+
+/// Both builds: with MNOTE_TEST_HOOKS=1 the document crashes, without it nothing happens.
+@Test(.timeLimit(.minutes(1))) func debugPanicPoisonsOnlyWithTestHooks() async throws {
+    let document = try EngineDocument()
+    let hooked = document.debugPanic()
+    print("test hooks: \(hooked)")
+    if hooked {
+        await #expect(throws: MnoteError.self) { try await document.handle.flush() }
+    } else {
+        _ = try await document.handle.flush()
+    }
+}
