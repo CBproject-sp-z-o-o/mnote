@@ -163,3 +163,18 @@ private let camera = MnoteCamera(
         _ = try await document.handle.flush()
     }
 }
+
+@Test(.timeLimit(.minutes(1))) func selectionArrivesAsAGroup() async throws {
+    let document = try EngineDocument()
+    document.setCamera(camera)
+    _ = drawStroke(document, at: (100, 100))
+    document.handle.setPenStyle(style: .selector)
+    _ = document.handle.setOverlayGroups(enabled: true)
+    let selected = document.handle.selectAll()
+    let frame = try await settledFrame(document, after: selected)
+    let group = try #require(frame.groups.first)
+    let content = group.content.pointee
+    #expect(content.overlayItems.count > 0)
+    #expect(content.pathElements.count > 0)
+    #expect(frame.overlayItems.contains { $0.kind == MnoteOverlayKind_Group.rawValue })
+}

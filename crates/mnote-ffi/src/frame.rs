@@ -7,7 +7,7 @@
 use kurbo::PathEl;
 use piet::{LineCap, LineJoin};
 use rnote_compose::Color;
-use rnote_compose::overlay::{DisplayItem, FillRule};
+use rnote_compose::overlay::{DisplayItem, FillRule, ItemGroup};
 use rnote_engine::engine::{Blend, Presentation};
 use std::sync::Arc;
 
@@ -29,6 +29,8 @@ pub enum MnoteOverlayKind {
     ClipPush = 2,
     ClipPop = 3,
     Raster = 4,
+    /// Draw the group at `MnoteOverlayItem.group`. Only after overlay groups were turned on.
+    Group = 5,
 }
 
 /// `MnotePathElement.verb`, with 1, 1, 2, 3 and 0 points.
@@ -139,6 +141,8 @@ pub struct MnoteOverlayItem {
     pub dash_len: usize,
     /// Raster: index in `MnoteFrameView.rasters`.
     pub raster: usize,
+    /// Group: index in `MnoteFrameView.groups`.
+    pub group: usize,
 }
 
 /// A bitmap in the overlay (text, mostly).
@@ -152,6 +156,34 @@ pub struct MnoteRaster {
     pub height: u32,
     /// Affine a, b, c, d, tx, ty mapping pixels to document coordinates.
     pub transform: [f64; 6],
+}
+
+/// The items of a group, in its own coordinates. They never change for one id, and are the same
+/// memory in every frame which shows the group. They contain no groups.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MnoteGroupContent {
+    pub items: *const MnoteOverlayItem,
+    pub item_count: usize,
+    pub path: *const MnotePathElement,
+    pub path_count: usize,
+    pub dashes: *const f64,
+    pub dash_count: usize,
+    pub rasters: *const MnoteRaster,
+    pub raster_count: usize,
+}
+
+/// Items which move together, such as the highlight of a selection.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MnoteGroup {
+    /// Unique for the content, never reused. Build what you draw once per id.
+    pub id: u64,
+    /// Affine a, b, c, d, tx, ty from group to document coordinates. Applies to the paths and
+    /// raster transforms, not to stroke widths and dashes, which are document lengths.
+    pub transform: [f64; 6],
+    /// Valid as long as the frame.
+    pub content: *const MnoteGroupContent,
 }
 
 /// The page below the strokes. Lengths are in document coordinates.
@@ -208,6 +240,8 @@ pub struct MnoteFrameView {
     pub raster_count: usize,
     /// The engine wants `mnote_tick` for the next display frame.
     pub animating: bool,
+    pub groups: *const MnoteGroup,
+    pub group_count: usize,
 }
 
 /// The camera related part of a frame.
@@ -228,16 +262,130 @@ pub(crate) struct FrameData {
     _image_data: Vec<glib::Bytes>,
     _images: Vec<MnoteImage>,
     _placeholders: Vec<MnoteRect>,
-    _items: Vec<MnoteOverlayItem>,
-    _path: Vec<MnotePathElement>,
-    _dashes: Vec<f64>,
-    _raster_data: Vec<Vec<u8>>,
-    _rasters: Vec<MnoteRaster>,
+    _overlay: Overlay,
+    _groups: Vec<MnoteGroup>,
+    _group_data: Vec<Arc<GroupData>>,
 }
 
 // SAFETY: immutable after construction, the raw pointers only point into owned heap data.
 unsafe impl Send for FrameData {}
 unsafe impl Sync for FrameData {}
+
+/// A display list in the C layout.
+#[derive(Debug, Default)]
+pub(crate) struct Overlay {
+    items: Vec<MnoteOverlayItem>,
+    path: Vec<MnotePathElement>,
+    dashes: Vec<f64>,
+    raster_data: Vec<Vec<u8>>,
+    rasters: Vec<MnoteRaster>,
+}
+
+impl Overlay {
+    fn push(&mut self, item: DisplayItem) {
+        let mut out = MnoteOverlayItem::default();
+        let path = &mut self.path;
+        let mut set_path = |out: &mut MnoteOverlayItem, p: kurbo::BezPath| {
+            out.path_start = path.len();
+            path.extend(p.iter().map(path_element));
+            out.path_len = path.len() - out.path_start;
+        };
+        match item {
+            DisplayItem::Fill {
+                path: p,
+                color,
+                rule,
+            } => {
+                out.kind = MnoteOverlayKind::Fill as u32;
+                out.even_odd = (rule == FillRule::EvenOdd) as u32;
+                out.color = color.into();
+                set_path(&mut out, p);
+            }
+            DisplayItem::Stroke {
+                path: p,
+                color,
+                stroke,
+            } => {
+                out.kind = MnoteOverlayKind::Stroke as u32;
+                out.color = color.into();
+                out.stroke_width = stroke.width;
+                out.dash_offset = stroke.dash_offset;
+                out.cap = match stroke.cap {
+                    LineCap::Butt => 0,
+                    LineCap::Round => 1,
+                    LineCap::Square => 2,
+                };
+                (out.join, out.miter_limit) = match stroke.join {
+                    LineJoin::Miter { limit } => (0, limit),
+                    LineJoin::Round => (1, 0.0),
+                    LineJoin::Bevel => (2, 0.0),
+                };
+                out.dash_start = self.dashes.len();
+                out.dash_len = stroke.dash.len();
+                self.dashes.extend(stroke.dash);
+                set_path(&mut out, p);
+            }
+            DisplayItem::ClipPush { path: p } => {
+                out.kind = MnoteOverlayKind::ClipPush as u32;
+                set_path(&mut out, p);
+            }
+            DisplayItem::ClipPop => out.kind = MnoteOverlayKind::ClipPop as u32,
+            // Handled by the caller.
+            DisplayItem::Group(_) => return,
+            DisplayItem::Raster(r) => {
+                out.kind = MnoteOverlayKind::Raster as u32;
+                out.raster = self.rasters.len();
+                self.rasters.push(MnoteRaster {
+                    data: r.data.as_ptr(),
+                    len: r.data.len(),
+                    width: r.width,
+                    height: r.height,
+                    transform: r.transform.as_coeffs(),
+                });
+                // Moving the Vec keeps its heap buffer where `data` points.
+                self.raster_data.push(r.data);
+            }
+        }
+        self.items.push(out);
+    }
+}
+
+/// The converted content of a group, shared by the frames which show it.
+#[derive(Debug)]
+pub(crate) struct GroupData {
+    id: u64,
+    content: MnoteGroupContent,
+    // What `content` points to.
+    _overlay: Overlay,
+}
+
+// SAFETY: immutable after construction, the raw pointers only point into owned heap data.
+unsafe impl Send for GroupData {}
+unsafe impl Sync for GroupData {}
+
+impl GroupData {
+    fn new(group: &ItemGroup) -> Self {
+        let mut overlay = Overlay::default();
+        for item in group.items.iter() {
+            overlay.push(item.clone());
+        }
+        let content = MnoteGroupContent {
+            items: ptr(&overlay.items),
+            item_count: overlay.items.len(),
+            path: ptr(&overlay.path),
+            path_count: overlay.path.len(),
+            dashes: ptr(&overlay.dashes),
+            dash_count: overlay.dashes.len(),
+            rasters: ptr(&overlay.rasters),
+            raster_count: overlay.rasters.len(),
+        };
+        Self {
+            id: group.id,
+            content,
+            _overlay: overlay,
+        }
+    }
+}
 
 /// An acquired frame. Release with `mnote_frame_release`.
 pub struct MnoteFrame(pub(crate) Arc<FrameData>);
@@ -276,6 +424,7 @@ impl FrameData {
         camera: FrameCamera,
         animating: bool,
         presentation: &mut Presentation,
+        groups: Option<&mut Vec<Arc<GroupData>>>,
     ) -> Self {
         let p = &presentation.page;
         let mins = p.doc_bounds.mins;
@@ -337,80 +486,42 @@ impl FrameData {
             })
             .collect();
 
-        let mut items = Vec::with_capacity(presentation.overlay.len());
-        let mut path = Vec::new();
-        let mut dashes = Vec::new();
-        let mut raster_data = Vec::new();
-        let mut rasters = Vec::new();
-
-        // The C interface has no groups yet, their items go out one by one.
-        let overlay = presentation.overlay.drain(..).flat_map(|item| match item {
-            DisplayItem::Group(group) => group.flattened().collect::<Vec<_>>(),
-            item => vec![item],
-        });
-        for item in overlay {
-            let mut out = MnoteOverlayItem::default();
-            let mut set_path = |out: &mut MnoteOverlayItem, p: kurbo::BezPath| {
-                out.path_start = path.len();
-                path.extend(p.iter().map(path_element));
-                out.path_len = path.len() - out.path_start;
+        let mut overlay = Overlay::default();
+        let mut shown = Vec::new();
+        let mut group_data: Vec<Arc<GroupData>> = Vec::new();
+        let keep_groups = groups.is_some();
+        let keep_cache = groups;
+        for item in presentation.overlay.drain(..) {
+            let DisplayItem::Group(group) = item else {
+                overlay.push(item);
+                continue;
             };
-            match item {
-                DisplayItem::Fill {
-                    path: p,
-                    color,
-                    rule,
-                } => {
-                    out.kind = MnoteOverlayKind::Fill as u32;
-                    out.even_odd = (rule == FillRule::EvenOdd) as u32;
-                    out.color = color.into();
-                    set_path(&mut out, p);
-                }
-                DisplayItem::Stroke {
-                    path: p,
-                    color,
-                    stroke,
-                } => {
-                    out.kind = MnoteOverlayKind::Stroke as u32;
-                    out.color = color.into();
-                    out.stroke_width = stroke.width;
-                    out.dash_offset = stroke.dash_offset;
-                    out.cap = match stroke.cap {
-                        LineCap::Butt => 0,
-                        LineCap::Round => 1,
-                        LineCap::Square => 2,
-                    };
-                    (out.join, out.miter_limit) = match stroke.join {
-                        LineJoin::Miter { limit } => (0, limit),
-                        LineJoin::Round => (1, 0.0),
-                        LineJoin::Bevel => (2, 0.0),
-                    };
-                    out.dash_start = dashes.len();
-                    out.dash_len = stroke.dash.len();
-                    dashes.extend(stroke.dash);
-                    set_path(&mut out, p);
-                }
-                DisplayItem::ClipPush { path: p } => {
-                    out.kind = MnoteOverlayKind::ClipPush as u32;
-                    set_path(&mut out, p);
-                }
-                DisplayItem::ClipPop => out.kind = MnoteOverlayKind::ClipPop as u32,
-                DisplayItem::Group(_) => continue,
-                DisplayItem::Raster(r) => {
-                    out.kind = MnoteOverlayKind::Raster as u32;
-                    out.raster = rasters.len();
-                    rasters.push(MnoteRaster {
-                        data: r.data.as_ptr(),
-                        len: r.data.len(),
-                        width: r.width,
-                        height: r.height,
-                        transform: r.transform.as_coeffs(),
-                    });
-                    // Moving the Vec keeps its heap buffer where `data` points.
-                    raster_data.push(r.data);
-                }
+            if !keep_groups {
+                group.flattened().for_each(|item| overlay.push(item));
+                continue;
             }
-            items.push(out);
+            // Converted once per id, however long it is shown.
+            let data = keep_cache
+                .iter()
+                .flat_map(|cache| cache.iter())
+                .find(|data| data.id == group.id)
+                .cloned()
+                .unwrap_or_else(|| Arc::new(GroupData::new(&group)));
+            overlay.items.push(MnoteOverlayItem {
+                kind: MnoteOverlayKind::Group as u32,
+                group: shown.len(),
+                ..Default::default()
+            });
+            shown.push(MnoteGroup {
+                id: group.id,
+                transform: group.transform.as_coeffs(),
+                content: &data.content,
+            });
+            group_data.push(data);
+        }
+
+        if let Some(cache) = keep_cache {
+            cache.clone_from(&group_data);
         }
 
         let view = MnoteFrameView {
@@ -428,15 +539,17 @@ impl FrameData {
             image_count: images.len(),
             placeholders: ptr(&placeholders),
             placeholder_count: placeholders.len(),
-            items: ptr(&items),
-            item_count: items.len(),
-            path: ptr(&path),
-            path_count: path.len(),
-            dashes: ptr(&dashes),
-            dash_count: dashes.len(),
-            rasters: ptr(&rasters),
-            raster_count: rasters.len(),
+            items: ptr(&overlay.items),
+            item_count: overlay.items.len(),
+            path: ptr(&overlay.path),
+            path_count: overlay.path.len(),
+            dashes: ptr(&overlay.dashes),
+            dash_count: overlay.dashes.len(),
+            rasters: ptr(&overlay.rasters),
+            raster_count: overlay.rasters.len(),
             animating,
+            groups: ptr(&shown),
+            group_count: shown.len(),
         };
 
         Self {
@@ -444,11 +557,9 @@ impl FrameData {
             _image_data: image_data,
             _images: images,
             _placeholders: placeholders,
-            _items: items,
-            _path: path,
-            _dashes: dashes,
-            _raster_data: raster_data,
-            _rasters: rasters,
+            _overlay: overlay,
+            _groups: shown,
+            _group_data: group_data,
         }
     }
 }

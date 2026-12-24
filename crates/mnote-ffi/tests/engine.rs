@@ -4,7 +4,8 @@ mod common;
 
 use common::*;
 use futures::executor::block_on;
-use mnote_ffi::capi::MnotePenPhase::{Down, Up};
+use mnote_ffi::capi::MnotePenPhase::{Down, Move, Up};
+use mnote_ffi::frame::MnoteOverlayKind;
 use mnote_ffi::{EditKey, ImportKind, ImportOptions, KeyModifiers, MnoteError, PenStyle, TextAttr};
 use rnote_engine::strokes::Stroke;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -377,4 +378,71 @@ fn four_documents_at_once() {
     for worker in workers {
         worker.join().unwrap();
     }
+}
+
+/// The first overlay group of a frame: id, transform, content address and item count.
+fn group_of(frame: &Frame) -> Option<(u64, [f64; 6], usize, usize)> {
+    let v = frame.view();
+    if v.group_count == 0 {
+        return None;
+    }
+    // SAFETY: a live frame with at least one group.
+    unsafe {
+        let group = &*v.groups;
+        let content = &*group.content;
+        let items = std::slice::from_raw_parts(v.items, v.item_count);
+        assert!(
+            items
+                .iter()
+                .any(|i| i.kind == MnoteOverlayKind::Group as u32 && i.group == 0)
+        );
+        for i in 0..content.item_count {
+            let item = &*content.items.add(i);
+            assert!(item.path_start + item.path_len <= content.path_count);
+        }
+        Some((
+            group.id,
+            group.transform,
+            group.content as usize,
+            content.item_count,
+        ))
+    }
+}
+
+#[test]
+fn a_dragged_selection_keeps_its_group() {
+    let _serial = serial();
+    let (doc, _) = new_document();
+    let id = doc.id();
+    set_camera(id, (0.0, 0.0), 1.0, (800.0, 600.0));
+    draw_stroke(id, (100.0, 100.0));
+    draw_stroke(id, (100.0, 200.0));
+    doc.set_pen_style(PenStyle::Selector);
+    let selected = doc.select_all();
+    let flat = settled_frame(id, selected);
+    assert!(group_of(&flat).is_none(), "groups come only when asked for");
+    let flat_items = flat.view().item_count;
+
+    let on = doc.set_overlay_groups(true);
+    let first = settled_frame(id, on);
+    let (group, transform, content, items) = group_of(&first).expect("no group");
+    assert!(items > 0 && first.view().item_count < flat_items);
+    assert_eq!(transform, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+
+    // Drag the selection by (30, 20).
+    let t = uptime();
+    push(id, &[sample(160.0, 150.0, t, Down)]);
+    let moved = push(id, &[sample(190.0, 170.0, t + 0.02, Move)]);
+    let dragged = settled_frame(id, moved);
+    let (same_group, transform, same_content, _) = group_of(&dragged).expect("no group");
+    assert_eq!((same_group, same_content), (group, content));
+    assert!(
+        (transform[4] - 30.0).abs() < 1.0 && (transform[5] - 20.0).abs() < 1.0,
+        "{transform:?}"
+    );
+    // A frame held by the host keeps its content after the group moved on.
+    let released = push(id, &[sample(190.0, 170.0, t + 0.04, Up)]);
+    doc.close();
+    let _ = released;
+    assert_eq!(group_of(&dragged).unwrap().3, items);
 }

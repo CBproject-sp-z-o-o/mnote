@@ -149,4 +149,24 @@ public final class Frame: @unchecked Sendable {
     public var rasters: UnsafeBufferPointer<MnoteRaster> {
         .init(start: view.rasters, count: view.raster_count)
     }
+    /// The overlay groups, empty unless `handle.setOverlayGroups(enabled: true)`.
+    public var groups: UnsafeBufferPointer<MnoteGroup> {
+        .init(start: view.groups, count: view.group_count)
+    }
+}
+
+/// A group's display list, in group coordinates. Valid while a frame which shows it is.
+extension MnoteGroupContent {
+    public var overlayItems: UnsafeBufferPointer<MnoteOverlayItem> {
+        .init(start: items, count: item_count)
+    }
+    public var pathElements: UnsafeBufferPointer<MnotePathElement> {
+        .init(start: path, count: path_count)
+    }
+    public var dashLengths: UnsafeBufferPointer<Double> {
+        .init(start: dashes, count: dash_count)
+    }
+    public var rasterImages: UnsafeBufferPointer<MnoteRaster> {
+        .init(start: rasters, count: raster_count)
+    }
 }

@@ -6,7 +6,10 @@
 mod common;
 
 use common::*;
+use futures::executor::block_on;
 use mnote_ffi::capi::MnotePenPhase::{Down, Move, Up};
+use parry2d_f64::bounding_volume::BoundingVolume;
+use rnote_compose::shapes::Shapeable;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -160,5 +163,113 @@ fn first_stroke() {
             "document {document}: {worst:.1} ms is more than a display frame"
         );
         open_documents.push(doc);
+    }
+}
+
+/// Moves of a selection of every stroke of the 10k file: translate, resize, rotate.
+/// cargo test --release -p mnote-ffi --test latency edit_10k -- --ignored --nocapture
+/// MNOTE_FLAT=1 measures without overlay groups.
+#[test]
+#[ignore = "needs a release build and the generated fixture"]
+fn edit_10k_selected_strokes() {
+    let path = std::env::var("MNOTE_FIXTURE").unwrap_or_else(|_| {
+        format!(
+            "{}/../../../../build/fixtures/strokes-10k.rnote",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    });
+    let bytes = std::fs::read(&path).unwrap();
+    let bounds = load(bytes.clone())
+        .stroke_components
+        .values()
+        .fold(parry2d_f64::bounding_volume::Aabb::new_invalid(), |b, s| {
+            b.merged(&s.bounds())
+        });
+    let groups = std::env::var_os("MNOTE_FLAT").is_none();
+
+    let opened = Instant::now();
+    let (doc, events) = open(bytes);
+    let (tx, frames) = mpsc::channel();
+    *events.frames.lock().unwrap() = Some(tx);
+    println!("10k open: {:.0?}", opened.elapsed());
+    let id = doc.id();
+    doc.set_overlay_groups(groups);
+    doc.set_pen_style(mnote_ffi::PenStyle::Selector);
+
+    // The handles sit at the corners of the selection, rotation at the right edge. Each drag has
+    // the camera on its handle.
+    let mid = (bounds.mins + bounds.maxs) * 0.5;
+    let handles = [
+        ("translate", mid.x, mid.y, (0.8, 0.5)),
+        (
+            "resize",
+            bounds.maxs.x + 9.0,
+            bounds.maxs.y + 9.0,
+            (0.8, 0.8),
+        ),
+        ("rotate", bounds.maxs.x + 9.0, mid.y, (0.0, 1.5)),
+    ];
+    for (name, x, y, step) in handles {
+        let camera = set_camera(id, (x - 400.0, y - 300.0), 1.0, (1366.0, 1000.0));
+        let selected = doc.select_all();
+        wait_until("the selection", || {
+            Frame::acquire(id, 0).is_some_and(|f| {
+                f.view().applied_command >= selected && f.view().host_camera_seq >= camera
+            })
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        // The selection may have changed its bounds by the last drag.
+        let send = |i: u32, phase| {
+            while frames.try_recv().is_ok() {}
+            let at = (400.0 + f64::from(i) * step.0, 300.0 + f64::from(i) * step.1);
+            let start = Instant::now();
+            let seq = push(id, &[sample(at.0, at.1, uptime(), phase)]);
+            loop {
+                let acquiring = Instant::now();
+                let frame = Frame::acquire(id, 0);
+                let acquired = acquiring.elapsed().as_secs_f64() * 1e3;
+                if let Some(f) = frame.filter(|f| f.view().applied_command >= seq) {
+                    let v = f.view();
+                    // SAFETY: the groups of a live frame.
+                    let transform = (v.group_count > 0).then(|| unsafe { (*v.groups).transform });
+                    return (
+                        start.elapsed().as_secs_f64() * 1e3,
+                        acquired,
+                        transform,
+                        v.item_count,
+                        v.image_count,
+                    );
+                }
+                frames
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("no frame");
+            }
+        };
+        let down = send(0, Down);
+        let mut latency = Vec::new();
+        let mut acquire = Vec::new();
+        let mut last = down;
+        for i in 1..=120 {
+            last = send(i, Move);
+            latency.push(last.0);
+            acquire.push(last.1);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        let up = send(120, Up);
+        for (what, mut t) in [("move to frame", latency), ("acquire", acquire)] {
+            t.sort_by(f64::total_cmp);
+            println!(
+                "{name:9} {what:13} p50 {:.3} ms  p99 {:.3} ms  max {:.3} ms",
+                percentile(&t, 0.5),
+                percentile(&t, 0.99),
+                t[t.len() - 1]
+            );
+        }
+        println!(
+            "{name:9} down {:.1} ms, up {:.1} ms; items {} images {} group transform {:.3?}",
+            down.0, up.0, last.3, last.4, last.2
+        );
+        doc.undo();
+        block_on(doc.flush()).unwrap();
     }
 }

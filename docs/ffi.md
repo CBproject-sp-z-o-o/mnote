@@ -104,8 +104,34 @@ time is not used.
 
 Images cover the viewport plus 40 % on each side.
 
-Page calls (`pageBounds`, page thumbnails, page and document export) fail with `.InvalidInput` for a
-document which spans more than 20 000 pages.
+Page calls return at most 10 000 pages, those with content.
+
+### Overlay groups
+
+The highlight of a selection has thousands of items which only move together while dragged. Turn on
+`handle.setOverlayGroups(enabled: true)` and it arrives as one item of kind
+`MnoteOverlayKind_Group`, whose `group` is an index into `view.groups`:
+
+```swift
+frame.withView { _ in
+    for item in frame.overlayItems where item.kind == MnoteOverlayKind_Group.rawValue {
+        let group = frame.groups[item.group]            // MnoteGroup: id, transform, content
+        let drawing = cache[group.id] ?? build(group.content.pointee)
+        draw(drawing, at: group.transform)              // where the item is in the list
+    }
+}
+// MnoteGroupContent: overlayItems, pathElements, dashLengths, rasterImages.
+```
+
+- `content` uses the layout of the frame's own display list, in group coordinates, without nested
+  groups. Its clips are balanced.
+- `transform` (a, b, c, d, tx, ty) maps group to document coordinates. It applies to paths and
+  raster transforms. Stroke widths and dashes are document lengths, do not scale them.
+- An id is never reused and its content never changes. Every frame showing the group points to
+  the same memory, converted once. The pointers are valid while a frame holding them is, so build
+  what you draw when you first see an id; keep that as long as you like. Drop it when a frame no
+  longer shows the id (a new selection gets a new id).
+- Off (the default), the items are listed one by one, transformed, as before.
 
 ## State and configuration
 
