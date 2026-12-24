@@ -23,6 +23,16 @@ private func chmod(_ url: URL, _ mode: Int) {
         #expect(session.writeGuard.base == contentHash(Data([1])))
     }
 
+    /// Item 1: unchanged since the save, but the window is all that still has it.
+    @Test func anUnchangedDocumentIsDraftedWhenItsFileIsReplaced() async {
+        let store = drafts
+        let (session, engine) = open(store, file: Data([0]))
+        draw(session, engine, to: 1)
+        session.saved(Data([1]), revision: 1)
+        #expect(await !session.mayRevert(disk: theirs))
+        #expect(store.read(session.draftID)?.data == Data([1]))
+    }
+
     /// Item 1: nor does Keep Mine adopt what arrived after the question.
     @Test func keepMineAsksAgainAboutANewerFile() async {
         let (session, engine) = open(drafts, file: Data([0]))

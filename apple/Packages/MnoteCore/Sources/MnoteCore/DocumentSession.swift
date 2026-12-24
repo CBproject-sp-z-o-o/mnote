@@ -249,6 +249,7 @@ public final class DocumentSession {
             foreign = hash
             isDeleted = false
             conflict = true
+            markRecovered()
             await writeDraft(force: true)
         }
         return step
@@ -267,6 +268,8 @@ public final class DocumentSession {
         foreign = hash
         isDeleted = false
         conflict = true
+        // Even unchanged, this window is now the only place with our content.
+        markRecovered()
         await writeDraft(force: true)
         return false
     }

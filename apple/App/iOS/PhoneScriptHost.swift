@@ -24,6 +24,37 @@
                 second = document
                 return nil
             }
+            // window <path> <other>: a window of its own, as from the system, is asked for a file.
+            if args.first == "window" {
+                let before = DocumentViewController.windows
+                UIApplication.shared.activateSceneSession(
+                    for: UISceneSessionActivationRequest())
+                var new: DocumentViewController?
+                for _ in 0..<100 where new?.view.window == nil {
+                    try await Task.sleep(for: .milliseconds(100))
+                    new = DocumentViewController.windows.first { !before.contains($0) }
+                }
+                guard let new else { throw CocoaError(.featureUnsupported) }
+                try await Task.sleep(for: .seconds(2))
+                new.openFromOutside(Testing.url(args[1]))
+                try await Task.sleep(for: .seconds(4))
+                let others = DocumentViewController.windows.filter {
+                    !before.contains($0) && $0.view.window?.windowScene != nil
+                }
+                // The system may keep the window: it then has to work like any other.
+                var then = "closed"
+                if let left = others.first, args.count > 2 {
+                    let document = try await left.show(Testing.url(args[2]))
+                    then = document.localizedName
+                }
+                return "scenes=\(UIApplication.shared.connectedScenes.count) "
+                    + "sessions=\(UIApplication.shared.openSessions.count) "
+                    + "then=\(then) "
+                    + others.map {
+                        "other(document=\($0.mnoteDocument != nil) "
+                            + "presented=\($0.view.window?.rootViewController?.presentedViewController.map { String(describing: type(of: $0)) } ?? "none"))"
+                    }.joined()
+            }
             // show <path>: another window asks for a file.
             if args.first == "show" {
                 let window = DocumentViewController()

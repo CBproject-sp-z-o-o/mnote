@@ -64,7 +64,7 @@ run() {
     launch "$@"
     wait_for '^@ END$' 180
     kill_app
-    grep -E '^@ (report|hash|drafts|verify|error|windows|failed|prompt|strokes|all|second|name)' "$out" | sed 's/^/  /'
+    grep -E '^@ (report|hash|drafts|verify|error|windows|failed|prompt|strokes|all|second|name|versions)' "$out" | sed 's/^/  /'
 }
 
 check() { # check "<description>" <command...>
@@ -515,6 +515,45 @@ test_safety() {
     fi
 }
 
+# Third review: writes nobody noticed, versions, drafts which cannot be written, read-only files.
+test_third() {
+    two_files
+    run "open g/a.rnote; draw 1; save; sleep 2; external g/a.rnote g/b.rnote; revert; sleep 3; prompt; strokes g/a.rnote; drafts"
+    check "Revert over an unseen write asks" is prompt 1 'was changed by another'
+    check "and leaves the other version in the file" is strokes 1 ' 7$'
+    check "with ours in a draft" is drafts 1 ':2'
+    two_files
+    run "new; draw 2; saveAs g/c.rnote; close"
+    run "open g/a.rnote; draw 1; external g/a.rnote g/b.rnote write; sleep 3; external g/a.rnote g/c.rnote; click Keep Mine; sleep 3; prompt; strokes g/a.rnote"
+    check "Keep Mine after another unseen write asks again" is prompt 1 'was changed by another'
+    check "and leaves it alone" is strokes 1 ' 2$'
+    if [ "$mode" = sim ]; then
+        two_files
+        run "open g/a.rnote; second window g/a.rnote g/b.rnote"
+        # On a phone there is one window and nothing to see.
+        check "a window asked for an open file is closed or usable" \
+            has '(second .*(sessions=1 |then=b )|failed second)'
+    fi
+    [ "$mode" = mac ] || return 0
+    two_files
+    run "open g/a.rnote; draw 2; sleep 14; versions g/a.rnote; draw 1; sleep 14; versions g/a.rnote; strokes g/a.rnote"
+    check "autosave keeps the content as opened" is versions 1 '\[1\]'
+    check "once, not at every autosave" is versions 2 '\[1\]'
+    check "and saves the new one" is strokes 1 ' 4$'
+    two_files
+    run "open g/a.rnote; draw 1; save; sleep 2; lockDrafts 1; delete g/a.rnote; activate; sleep 3; click Cancel; quit; sleep 3; prompt; report; lockDrafts 0"
+    check "deleted and no draft possible: quit is refused" is prompt 1 'could not be saved'
+    check "and the content is still there" is report 1 'strokes=2 '
+    local what
+    for what in g/a.rnote g; do
+        two_files
+        run "open g/a.rnote; readonly $what 1; draw 1; close; sleep 3; prompt; strokes g/a.rnote; panel elsewhere.rnote; click Save a Copy…; sleep 3; strokes elsewhere.rnote; readonly $what 0; remove elsewhere.rnote"
+        check "read-only $what: close offers a copy" is prompt 1 'could not be saved'
+        check "read-only $what: not overwritten" is strokes 1 'a.rnote 1$'
+        check "read-only $what: the copy has everything" is strokes 2 ' 2$'
+    done
+}
+
 test_tabs() {
     [ "$mode" = mac ] || return 0
     fresh
@@ -523,7 +562,7 @@ test_tabs() {
 }
 
 run "clearDrafts; clearAutosave" >/dev/null
-for t in ${ONLY:-save_reopen defaults recovery older_file errors external coordinated closing drafts quit document_commands two_windows crash disk_full xopp safety tabs kills}; do
+for t in ${ONLY:-save_reopen defaults recovery older_file errors external coordinated closing drafts quit document_commands two_windows crash disk_full xopp safety third tabs kills}; do
     echo "== $t ($mode)"
     "test_$t"
 done

@@ -42,6 +42,12 @@
             weak var controller: DocumentViewController?
             init(_ controller: DocumentViewController) { self.controller = controller }
         }
+        #if DEBUG
+            /// A second window must not run the script again.
+            private static var scripted = false
+            /// For scripted tests.
+            static var windows: [DocumentViewController] { all.compactMap(\.controller) }
+        #endif
         /// Every window's controller, to find a file which is open already.
         private static var all: [Weak] = []
 
@@ -132,7 +138,10 @@
             }
             #if DEBUG
                 if Testing.argument != nil {
-                    Testing.run(PhoneScriptHost(controller: self))
+                    if !Self.scripted {
+                        Self.scripted = true
+                        Testing.run(PhoneScriptHost(controller: self))
+                    }
                 } else if let name = UserDefaults.standard.string(forKey: "mnoteOpen") {
                     // For XCUITest, which cannot drive the system browser reliably.
                     let url = URL.documentsDirectory.appending(path: name)
