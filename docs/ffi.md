@@ -118,6 +118,14 @@ Configs are the engine's serde JSON: pens (`PensConfig`), engine (`EngineConfig`
 (`DocumentConfig`). Read, change, write back. `EngineCore.defaultConfigJson()` gives
 `{"document": ..., "engine": ...}`, which `newDocument` accepts, partially too.
 
+## Untrusted files
+
+`open` refuses, with `.Load`, a file which decompresses to more than 512 MiB, a `.rnote` with an
+SVG image nested more than 512 deep, and a `.xopp` whose XML is nested more than 100 deep or has a
+document type declaration. SVG and stroke content imports are checked the same way. Deeply nested XML would
+overflow the parser's stack, which ends the process and cannot be caught. JSON nesting is limited
+to 128 by serde_json. Parsing runs on rayon workers, the engine on its own thread (8 MiB stacks).
+
 ## Errors
 
 A panic in a document is caught; the document is **poisoned**: it reports once, ignores commands and
