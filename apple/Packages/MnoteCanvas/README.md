@@ -22,11 +22,18 @@ Limits:
 - A finger stroke which moved less than 50 points and is younger than half a second is discarded when a
   second finger or a system gesture takes over; when the Pencil arrives, age does not count (palm). Longer
   ones are kept.
-- In full screen the layer syncs to the display and takes three drawables: with two, `nextDrawable` held
-  the main thread for 32 ms and halved the frame rate. Input reaches the screen about one refresh later
-  than in a window (2.8 against 1.5 at 60 Hz).
+- macOS presents without display sync and with two drawables, also in full screen. Input to presented
+  (M2, 60 Hz, p95) was 1.3 refreshes in full screen with that, 2.9 to 4 with the sync and three
+  drawables, and the Metal HUD said "Composited", so no tearing. The system reports such frames as
+  presented a few ms after a refresh: if the glass only shows them at the next one, the bound is 2.
+  With three drawables and no sync the HUD said "Direct", which can tear. Not judged with a camera, nor
+  on an external or 120 Hz display.
 - While a selection is dragged, moves are coalesced until the engine applied the last one: it needs about
   4 ms for each with 10 000 strokes, longer than the time between two samples of a 240 Hz pen.
 
 Demo: `cd Demo && xcodegen`, launch arguments in `Sources/DemoApp.swift`. Tests: `swift test` (the pixel
 tests need `tools/imgdiff` built into `build/imgdiff-target`, see `PixelTests.swift`).
+
+Gesture tests (real multi-finger touches on a simulator, result read from the saved document):
+`xcodebuild -project Demo/MnoteCanvasDemo.xcodeproj -scheme CanvasDemoGestures -destination 'id=<iPad>' test`.
+They drive the private event synthesis behind XCUITest, see `Demo/UITests/Touches.h`.

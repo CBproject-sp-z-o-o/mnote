@@ -368,7 +368,9 @@
             case .began:
                 controller.stopInertia()
                 controller.isGesturing = true
-                lastPan = .zero
+                // The translation counts from when a finger landed, which may have drawn a whole stroke
+                // since: start from here, or the view jumps by its length.
+                lastPan = recognizer.translation(in: self)
                 fallthrough
             case .changed:
                 let t = recognizer.translation(in: self)

@@ -39,7 +39,11 @@
         override func makeBackingLayer() -> CALayer {
             let layer = CAMetalLayer()
             layer.pixelFormat = CanvasRenderer.colorPixelFormat
-            // For a composited window: at 60 Hz input took 2.8 refreshes at p95 with three, 1.5 with two.
+            // The same in a window and in full screen, measured at 60 Hz (see the README). Waiting for the
+            // vertical sync as well as for the window server costs one to three refreshes. Without it and
+            // with two drawables the layer stays composited, so it does not tear; a third drawable lets
+            // full screen scan out directly, which can.
+            layer.displaySyncEnabled = false
             layer.maximumDrawableCount = 2
             // Blending happens on encoded values, the system converts to the display.
             layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
@@ -277,14 +281,6 @@
             }
             needsRender = false
             idleTicks = 0
-            // A composited window cannot tear, and waiting for the vertical sync in addition to the
-            // compositor costs a whole frame. Full screen may be scanned out directly: sync there.
-            let sync = window?.styleMask.contains(.fullScreen) == true
-            if metalLayer.displaySyncEnabled != sync { metalLayer.displaySyncEnabled = sync }
-            // With the sync, two drawables are both taken until a refresh: the main thread waited in
-            // `nextDrawable` for one or two of them. Without it, a third only queues a frame more.
-            let drawables = sync ? 3 : 2
-            if metalLayer.maximumDrawableCount != drawables { metalLayer.maximumDrawableCount = drawables }
             controller.setDisplayRefresh(1 / Double(window?.screen?.maximumFramesPerSecond ?? 60))
             var drawable: (any CAMetalDrawable)?
             let result = controller.render(
