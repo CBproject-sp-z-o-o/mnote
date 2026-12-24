@@ -200,8 +200,10 @@ public final class DocumentSession {
     ///   can have happened since.
     public func fileChanged(disk: Data, base: String? = nil) async -> ChangeStep {
         await settle()
+        // A large file takes longer to hash than the pen can wait.
+        let hash = await Task.detached { contentHash(disk) }.value
         let step = status.changeStep(
-            disk: contentHash(disk), base: base ?? writeGuard.base, kept: keptRevision != nil)
+            disk: hash, base: base ?? writeGuard.base, kept: keptRevision != nil)
         if step == .conflict {
             conflict = true
             await writeDraft(force: true)

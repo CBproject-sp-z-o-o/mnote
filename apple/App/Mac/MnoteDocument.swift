@@ -643,7 +643,8 @@
             let step = await session.fileChanged(disk: data, base: base)
             switch step {
             case .ignore:
-                if session.writeGuard.base == contentHash(data) { adoptModificationDate() }
+                let hash = await Task.detached { contentHash(data) }.value
+                if session.writeGuard.base == hash { adoptModificationDate() }
             case .reload:
                 await reloadUnchanged(data)
             case .conflict:
