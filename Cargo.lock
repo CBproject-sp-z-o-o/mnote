@@ -2628,6 +2628,7 @@ dependencies = [
  "glib",
  "image",
  "kurbo",
+ "mnote-ffi",
  "parry2d-f64",
  "piet",
  "rayon",

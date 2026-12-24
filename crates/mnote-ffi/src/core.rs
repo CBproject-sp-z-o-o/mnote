@@ -211,12 +211,6 @@ impl Drop for DocumentHandle {
 }
 
 impl DocumentHandle {
-    /// For the tests of the panic handling.
-    #[doc(hidden)]
-    pub fn debug_panic(&self) -> u64 {
-        self.shared.post(|_| panic!("injected panic"))
-    }
-
     fn post(&self, job: impl FnOnce(&mut Session) + Send + 'static) -> u64 {
         self.shared.post(job)
     }
@@ -312,6 +306,16 @@ fn paste_stroke_content(s: &mut Session, content: StrokeContent, position: Optio
     let pos = import_position(s, position);
     let flags = s.engine.insert_stroke_content(content, pos, resize);
     s.apply(flags);
+}
+
+/// Only in builds for testing, so that a host can test its recovery from a crash.
+#[cfg(feature = "test-hooks")]
+#[uniffi::export]
+impl DocumentHandle {
+    /// Panics on the engine thread, which poisons the document.
+    pub fn debug_panic(&self) -> u64 {
+        self.shared.post(|_| panic!("mnote test hook panic"))
+    }
 }
 
 #[uniffi::export]

@@ -17,6 +17,14 @@ tools/build-xcframework.sh           # build/MnoteFFI.xcframework, bindings, hea
 Run it after every change in `crates/`. It makes the two git-ignored things the package needs:
 `artifacts/MnoteFFI.xcframework` and `Sources/MnoteBindings/mnote_ffi.swift`.
 
+### Crash hook for testing recovery
+
+`MNOTE_TEST_HOOKS=1 tools/build-xcframework.sh` builds a library with `EngineDocument.debugPanic()`
+working: the document is poisoned like after a real engine crash. The method exists in every build,
+so the app needs no `#if`, but without the variable it returns false and the Rust code is not there
+(the script checks this). Use the variable for the app's Debug and test builds; run the script
+again without it before a Release build.
+
 ## Threading
 
 Each document has its own thread, which owns the engine. Pen samples, keys, text and commands

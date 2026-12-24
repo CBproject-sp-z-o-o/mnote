@@ -17,6 +17,8 @@ required-features = ["bindgen"]
 
 [features]
 bindgen = ["uniffi/cli"]
+# Lets the app crash a document on purpose. Never in a release, see tools/build-xcframework.sh.
+test-hooks = []
 
 [dependencies]
 rnote-compose = { workspace = true }
@@ -37,4 +39,6 @@ tracing = { workspace = true }
 uniffi = "=0.33.0"
 
 [dev-dependencies]
+# The tests of this crate use the hooks.
+mnote-ffi = { path = ".", features = ["test-hooks"] }
 rnote-engine = { workspace = true }
