@@ -7,51 +7,46 @@ use anyhow::{Context, bail};
 use flate2::read::MultiGzDecoder;
 use std::io::Read;
 
-/// The most a file may decompress to.
-const MAX_DECOMPRESSED: u64 = 512 << 20;
 /// Xournal++ files are four levels deep.
 const MAX_XOPP_DEPTH: usize = 100;
 /// Drawings are rarely more than a few dozen deep.
-const MAX_SVG_DEPTH: usize = 512;
+const MAX_SVG_IMPORT_DEPTH: usize = 512;
+/// Inside documents. More than at import, so that whatever was imported (and may have gained
+/// wrappers in the engine) opens again.
+const MAX_SVG_FILE_DEPTH: usize = 1024;
 
-/// Decompress without keeping anything, giving each piece to `look`.
-fn scan(data: &[u8], mut look: impl FnMut(&[u8]) -> anyhow::Result<()>) -> anyhow::Result<()> {
-    let mut reader = MultiGzDecoder::new(data).take(MAX_DECOMPRESSED + 1);
-    let mut chunk = vec![0; 64 << 10];
+/// Decompress without keeping anything, giving each piece to `look`. Returns how large the file is
+/// decompressed. No size is refused: how much is too much depends on the machine.
+fn scan(data: &[u8], mut look: impl FnMut(&[u8]) -> anyhow::Result<()>) -> anyhow::Result<u64> {
+    let mut reader = MultiGzDecoder::new(data);
+    let mut chunk = vec![0; 256 << 10];
     let mut total = 0;
     loop {
         let n = reader.read(&mut chunk).context("decompressing failed")?;
         if n == 0 {
-            return Ok(());
+            return Ok(total);
         }
         total += n as u64;
-        if total > MAX_DECOMPRESSED {
-            bail!(
-                "the file decompresses to more than {} MiB",
-                MAX_DECOMPRESSED >> 20
-            );
-        }
         look(&chunk[..n])?;
     }
 }
 
-pub(crate) fn check_rnote(data: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn check_rnote(data: &[u8]) -> anyhow::Result<u64> {
     let mut json = JsonSvgs::default();
-    scan(data, |chunk| chunk.iter().try_for_each(|b| json.feed(*b)))
+    scan(data, |chunk| json.feed_all(chunk))
 }
 
 /// Stroke content as JSON, not compressed.
 pub(crate) fn check_stroke_content(data: &[u8]) -> anyhow::Result<()> {
-    let mut json = JsonSvgs::default();
-    data.iter().try_for_each(|b| json.feed(*b))
+    JsonSvgs::default().feed_all(data)
 }
 
 pub(crate) fn check_svg(data: &[u8]) -> anyhow::Result<()> {
-    let mut xml = XmlDepth::svg();
+    let mut xml = XmlDepth::svg(MAX_SVG_IMPORT_DEPTH);
     data.iter().try_for_each(|b| xml.feed(*b))
 }
 
-pub(crate) fn check_xopp(data: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn check_xopp(data: &[u8]) -> anyhow::Result<u64> {
     let mut xml = XmlDepth::xopp();
     scan(data, |chunk| chunk.iter().try_for_each(|b| xml.feed(*b)))
 }
@@ -103,9 +98,9 @@ impl XmlDepth {
         }
     }
 
-    fn svg() -> Self {
+    fn svg(max_depth: usize) -> Self {
         Self {
-            max_depth: MAX_SVG_DEPTH,
+            max_depth,
             doctype: true,
             ..Self::xopp()
         }
@@ -249,12 +244,36 @@ struct JsonSvgs {
 }
 
 impl JsonSvgs {
+    fn feed_all(&mut self, mut chunk: &[u8]) -> anyhow::Result<()> {
+        while let Some(&b) = chunk.first() {
+            // Skip over long strings which are of no interest, such as pixel data.
+            if self.in_string
+                && self.svg.is_none()
+                && matches!(self.escape, Escape::None)
+                && self.last.len() > SVG_KEY.len()
+            {
+                let plain = chunk
+                    .iter()
+                    .position(|b| matches!(b, b'"' | b'\\'))
+                    .unwrap_or(chunk.len());
+                if plain > 0 {
+                    chunk = &chunk[plain..];
+                    continue;
+                }
+            }
+            self.feed(b)?;
+            chunk = &chunk[1..];
+        }
+        Ok(())
+    }
+
     fn feed(&mut self, b: u8) -> anyhow::Result<()> {
         if !self.in_string {
             match b {
                 b'"' => {
                     self.in_string = true;
-                    self.svg = std::mem::take(&mut self.svg_follows).then(XmlDepth::svg);
+                    self.svg = std::mem::take(&mut self.svg_follows)
+                        .then(|| XmlDepth::svg(MAX_SVG_FILE_DEPTH));
                     self.last.clear();
                 }
                 b':' => self.svg_follows = self.last == SVG_KEY,

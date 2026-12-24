@@ -1,12 +1,14 @@
 //! The UniFFI objects.
 
 // Imports
-use crate::guard;
 use crate::session::{self, DocShared, MAX_COORDINATE, Session, Setup, doc_rect};
 use crate::types::*;
+use crate::{guard, memory};
 use anyhow::Context;
 use p2d::math::Vector2;
+use rnote_compose::ext::SPLIT_ALIGNED_MAX;
 use rnote_compose::{PenEvent, SplitOrder};
+use rnote_engine::Engine;
 use rnote_engine::Image;
 use rnote_engine::document::DocumentConfig;
 use rnote_engine::engine::export::{DocExportPrefs, DocPagesExportPrefs, SelectionExportPrefs};
@@ -99,10 +101,8 @@ fn header_version(data: &[u8]) -> anyhow::Result<String> {
     {
         return Ok(version.0.to_string());
     }
-    guard::check_rnote(data)?;
-    let mut json = Vec::new();
-    flate2::read::MultiGzDecoder::new(data).read_to_end(&mut json)?;
-    Ok(serde_json::from_slice::<Header>(&json)?.version)
+    let decoder = flate2::read::MultiGzDecoder::new(data);
+    Ok(serde_json::from_reader::<_, Header>(std::io::BufReader::new(decoder))?.version)
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -154,28 +154,56 @@ impl EngineCore {
         }))
     }
 
+    /// The memory which opening a document may take before `open` asks with `TooLarge`.
+    pub fn large_document_bytes(&self) -> u64 {
+        memory::large_document_bytes()
+    }
+
     /// Open a file. Only the `engine` part of `config_json` applies, the rest comes from the file.
-    #[uniffi::method(default(config_json = None, delegate = None))]
+    ///
+    /// A large document fails with `TooLarge` unless `allow_large` is set. No size is refused
+    /// outright, so whatever was saved can be opened again.
+    #[uniffi::method(default(config_json = None, delegate = None, allow_large = false))]
     pub async fn open(
         &self,
         data: Vec<u8>,
         kind: FileKind,
         config_json: Option<String>,
         delegate: Option<Arc<dyn DocumentDelegate>>,
+        allow_large: bool,
     ) -> Result<Arc<DocumentHandle>, MnoteError> {
         let config = parse_config(config_json)?;
-        let data = on_worker(move || {
-            match kind {
+        let (data, decompressed_bytes) = on_worker(move || {
+            let size = match kind {
                 FileKind::Rnote => guard::check_rnote(&data)?,
                 FileKind::Xopp => guard::check_xopp(&data)?,
-            }
-            Ok(data)
+            };
+            Ok((data, size))
         })
         .await
         .map_err(|e| match e {
             MnoteError::Failed { message } => MnoteError::Load { message },
             other => other,
         })?;
+        if !allow_large {
+            let budget = memory::large_document_bytes();
+            // Files of the current version are read in pieces, about their decompressed size is
+            // needed. The others are held whole, as text and as the tree parsed from it.
+            let whole = match kind {
+                FileKind::Xopp => true,
+                FileKind::Rnote => {
+                    decompressed_bytes.saturating_mul(3) > budget
+                        && !header_version(&data).is_ok_and(|v| v.starts_with("0.15."))
+                }
+            };
+            let needed_bytes = decompressed_bytes.saturating_mul(if whole { 3 } else { 1 });
+            if needed_bytes > budget {
+                return Err(MnoteError::TooLarge {
+                    decompressed_bytes,
+                    needed_bytes,
+                });
+            }
+        }
         let (snapshot, source_version) = match kind {
             FileKind::Rnote => {
                 let version = header_version(&data).map_err(load_error)?;
@@ -251,6 +279,18 @@ impl DocumentHandle {
         })
         .await
     }
+}
+
+/// Page exports stop at this many pages, say so rather than leaving some out.
+fn all_pages(engine: &Engine) -> Result<(), MnoteError> {
+    if engine.pages_bounds_w_content(SplitOrder::default()).len() >= SPLIT_ALIGNED_MAX {
+        return Err(MnoteError::Failed {
+            message: format!(
+                "the document has more than {SPLIT_ALIGNED_MAX} pages, export a selection"
+            ),
+        });
+    }
+    Ok(())
 }
 
 fn point(p: DocPoint) -> Vector2 {
@@ -376,16 +416,18 @@ impl DocumentHandle {
             ExportSpec::Document { title, prefs_json } => {
                 let prefs: Option<DocExportPrefs> = prefs_json.as_deref().map(parse).transpose()?;
                 let rx = self
-                    .query(move |s| s.engine.export_doc(title, prefs))
-                    .await?;
+                    .query(move |s| {
+                        all_pages(&s.engine).map(|()| s.engine.export_doc(title, prefs))
+                    })
+                    .await??;
                 Ok(vec![worker(rx).await?])
             }
             ExportSpec::Pages { prefs_json } => {
                 let prefs: Option<DocPagesExportPrefs> =
                     prefs_json.as_deref().map(parse).transpose()?;
                 let rx = self
-                    .query(move |s| s.engine.export_doc_pages(prefs))
-                    .await?;
+                    .query(move |s| all_pages(&s.engine).map(|()| s.engine.export_doc_pages(prefs)))
+                    .await??;
                 worker(rx).await
             }
             ExportSpec::Selection { prefs_json } => {

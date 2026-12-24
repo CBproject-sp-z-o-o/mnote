@@ -29,6 +29,7 @@ futures = { workspace = true }
 glib = { workspace = true }
 image = { workspace = true }
 kurbo = { workspace = true }
+libc = "0.2"
 parry2d-f64 = { workspace = true }
 piet = { workspace = true }
 rayon = { workspace = true }
@@ -42,3 +43,4 @@ uniffi = "=0.33.0"
 # The tests of this crate use the hooks.
 mnote-ffi = { path = ".", features = ["test-hooks"] }
 rnote-engine = { workspace = true }
+cairo-rs = { workspace = true }

@@ -2623,11 +2623,13 @@ name = "mnote-ffi"
 version = "0.15.0"
 dependencies = [
  "anyhow",
+ "cairo-rs",
  "flate2",
  "futures",
  "glib",
  "image",
  "kurbo",
+ "libc",
  "mnote-ffi",
  "parry2d-f64",
  "piet",
