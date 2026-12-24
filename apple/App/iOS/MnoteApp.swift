@@ -9,6 +9,10 @@
             #if DEBUG
                 let arguments = ProcessInfo.processInfo.arguments
                 if arguments.contains("-mnoteIsolated"), arguments.contains("-mnoteReset") {
+                    // A test may have been killed with the drafts folder locked.
+                    try? FileManager.default.setAttributes(
+                        [.posixPermissions: 0o700],
+                        ofItemAtPath: AppDirectories.support.appending(path: "Drafts").path)
                     try? FileManager.default.removeItem(at: AppDirectories.support)
                 }
             #endif
