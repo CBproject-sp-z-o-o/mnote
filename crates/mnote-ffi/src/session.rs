@@ -39,6 +39,10 @@ const TASK_SLICE: Duration = Duration::from_millis(2);
 /// The most often frames are published for render results alone.
 const TASK_FRAME_INTERVAL: Duration = Duration::from_millis(8);
 /// The longest a frame waits for a flood of input.
+/// Document coordinates and offsets a host may name, far beyond any real document.
+pub(crate) const MAX_COORDINATE: f64 = 1e7;
+/// Surface points: sizes and positions.
+const MAX_SURFACE_SIZE: f64 = 16384.0;
 const COMMAND_SLICE: Duration = Duration::from_millis(8);
 
 pub(crate) type Job = Box<dyn FnOnce(&mut Session) + Send>;
@@ -327,6 +331,7 @@ impl DocShared {
     }
 
     pub(crate) fn set_camera(&self, camera: MnoteCamera) -> u64 {
+        let camera = bounded(camera);
         if !self.accepts() {
             return 0;
         }
@@ -358,22 +363,23 @@ impl DocShared {
         lock(&self.ui).clone().ok_or(MnoteError::Closed)
     }
 
-    pub(crate) fn close(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
+    /// With `wait`, returns once the engine is dropped, whoever closed first.
+    pub(crate) fn close(&self, wait: bool) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            REGISTRY
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&self.id);
+            let _ = lock(&self.queue).tx.unbounded_send(Msg::Close);
         }
-        REGISTRY
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.id);
-        let _ = lock(&self.queue).tx.unbounded_send(Msg::Close);
-        let done = lock(&self.done).take();
-        // Released from a delegate callback we are on the engine thread itself.
-        if self.thread.get() != Some(&std::thread::current().id())
-            && let Some(done) = done
-            && done.recv().is_err()
-        {
-            error!("The engine thread panicked");
+        // Closed from a delegate callback we are on the engine thread itself.
+        if wait && self.thread.get() != Some(&std::thread::current().id()) {
+            // Held while waiting, so that other callers wait here.
+            let mut done = lock(&self.done);
+            if done.as_ref().is_some_and(|done| done.recv().is_err()) {
+                error!("The engine thread panicked");
+            }
+            *done = None;
         }
         lock(&self.frame).take();
         lock(&self.delegate).take();
@@ -485,7 +491,7 @@ pub(crate) fn spawn(setup: Setup) -> Result<Arc<DocShared>, MnoteError> {
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(shared),
         result => {
-            shared.close();
+            shared.close(true);
             Err(MnoteError::Load {
                 message: match result {
                     Ok(Err(message)) => message,
@@ -573,6 +579,8 @@ pub(crate) struct Session {
     pub content_revision: u64,
     active: bool,
     applied_command: u64,
+    /// Time and position of the last good pen sample.
+    last_sample: (f64, f64, f64),
     /// The last host camera applied.
     host_seq: u64,
     host_zoom: Option<f64>,
@@ -586,6 +594,52 @@ pub(crate) struct Session {
     /// A command ran, the host waits for its `applied_command`.
     report: bool,
     state_seq: u64,
+}
+
+/// The engine composes its zoom of two factors, which does not give back the exact number.
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+}
+
+/// Keep a host's camera within what the engine can work with.
+fn bounded(c: MnoteCamera) -> MnoteCamera {
+    MnoteCamera {
+        offset_x: c.offset_x.clamp(-MAX_COORDINATE, MAX_COORDINATE),
+        offset_y: c.offset_y.clamp(-MAX_COORDINATE, MAX_COORDINATE),
+        zoom: c.zoom.clamp(Camera::ZOOM_MIN, Camera::ZOOM_MAX),
+        // Zero or less keeps the engine's.
+        scale_factor: c.scale_factor.min(8.0),
+        width: c.width.clamp(1.0, MAX_SURFACE_SIZE),
+        height: c.height.clamp(1.0, MAX_SURFACE_SIZE),
+    }
+}
+
+/// Make samples safe for the engine: `last` is the previous good time and position. A bad
+/// position drops a move or hover, but never a down, up or cancel.
+fn sanitise(samples: &mut Vec<MnotePenSample>, last: &mut (f64, f64, f64)) {
+    let good = |s: &MnotePenSample| s.x.is_finite() && s.y.is_finite();
+    let next_good: Option<(f64, f64)> = samples.iter().find(|s| good(s)).map(|s| (s.x, s.y));
+    samples.retain_mut(|s| {
+        if !s.time_s.is_finite() {
+            s.time_s = last.0;
+        }
+        if !good(s) {
+            if s.phase == MnotePenPhase::Move as u8 || s.phase == MnotePenPhase::Hover as u8 {
+                return false;
+            }
+            (s.x, s.y) = match s.phase {
+                p if p == MnotePenPhase::Down as u8 => next_good.unwrap_or((last.1, last.2)),
+                _ => (last.1, last.2),
+            };
+        }
+        s.x = s.x.clamp(-MAX_SURFACE_SIZE, MAX_SURFACE_SIZE);
+        s.y = s.y.clamp(-MAX_SURFACE_SIZE, MAX_SURFACE_SIZE);
+        if !s.pressure.is_finite() {
+            s.pressure = Element::PRESSURE_DEFAULT;
+        }
+        *last = (s.time_s, s.x, s.y);
+        true
+    });
 }
 
 fn view_of(camera: &Camera) -> (Vector2, f64) {
@@ -623,6 +677,7 @@ impl Session {
             content_revision: 0,
             active: true,
             applied_command: 0,
+            last_sample: (0.0, 0.0, 0.0),
             host_seq: 0,
             host_zoom: None,
             // An opened file brings its own view.
@@ -664,7 +719,7 @@ impl Session {
                 camera,
                 samples,
             } => {
-                self.pen(camera, &samples);
+                self.pen(camera, samples);
                 self.applied_command = seq;
             }
             Msg::Camera => {
@@ -707,7 +762,7 @@ impl Session {
         // A zoom task which was already queued when the host zoomed again restores the older zoom.
         if zoomed
             && let Some(zoom) = self.host_zoom
-            && zoom != self.engine.camera.total_zoom()
+            && !same(zoom, self.engine.camera.total_zoom())
         {
             let flags = self.engine.zoom_w_timeout(zoom);
             self.apply(flags);
@@ -737,7 +792,8 @@ impl Session {
 
     fn check_view(&mut self) {
         let view = view_of(&self.engine.camera);
-        if view != self.known_view {
+        let (offset, zoom) = self.known_view;
+        if !(same(view.0[0], offset[0]) && same(view.0[1], offset[1]) && same(view.1, zoom)) {
             self.known_view = view;
             self.camera_revision += 1;
             self.host_zoom = None;
@@ -761,13 +817,15 @@ impl Session {
             flags |= self.engine.camera_set_size(size);
         }
         let zoom = camera.zoom.clamp(Camera::ZOOM_MIN, Camera::ZOOM_MAX);
-        // The engine's safe zoom: temporary at once, rendered after a timeout.
+        // The engine's safe zoom: temporary at once, rendered after a timeout. Only on a real
+        // change, every call restarts the timeout.
+        let changed = !same(zoom, self.engine.camera.total_zoom());
         if first {
-            if zoom != self.engine.camera.total_zoom() {
+            if changed {
                 let (f, _) = self.engine.handle_engine_task(EngineTask::Zoom(zoom));
                 flags |= f;
             }
-        } else if zoom != self.engine.camera.total_zoom() {
+        } else if changed {
             flags |= self.engine.zoom_w_timeout(zoom);
         }
         self.host_zoom = Some(zoom);
@@ -785,7 +843,9 @@ impl Session {
         self.dirty = true;
     }
 
-    fn pen(&mut self, camera: Option<(MnoteCamera, u64)>, samples: &[MnotePenSample]) {
+    fn pen(&mut self, camera: Option<(MnoteCamera, u64)>, mut samples: Vec<MnotePenSample>) {
+        sanitise(&mut samples, &mut self.last_sample);
+        let samples = &samples;
         if let Some((camera, seq)) = camera {
             self.apply_camera(camera, seq);
         }

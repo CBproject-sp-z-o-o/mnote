@@ -1,7 +1,7 @@
 //! The UniFFI objects.
 
 // Imports
-use crate::session::{self, DocShared, Session, Setup, doc_rect};
+use crate::session::{self, DocShared, MAX_COORDINATE, Session, Setup, doc_rect};
 use crate::types::*;
 use anyhow::Context;
 use p2d::math::Vector2;
@@ -205,7 +205,8 @@ pub struct DocumentHandle {
 
 impl Drop for DocumentHandle {
     fn drop(&mut self) {
-        self.shared.close();
+        // Releasing must not block, it can happen on the main thread.
+        self.shared.close(false);
     }
 }
 
@@ -244,11 +245,42 @@ impl DocumentHandle {
     }
 }
 
+/// The most pages of a document which page calls work on.
+const MAX_PAGES: f64 = 20_000.0;
+
+/// The engine splits the whole document into pages before looking for content, which for a huge
+/// document takes forever.
+fn check_page_count(s: &Session) -> Result<(), MnoteError> {
+    let bounds = s.engine.document.bounds();
+    let format = s.engine.document.config.format.size();
+    let along =
+        |i: usize| (bounds.maxs[i] / format[i]).ceil() - (bounds.mins[i] / format[i]).floor();
+    let pages = along(0) * along(1);
+    if pages.is_finite() && pages <= MAX_PAGES {
+        Ok(())
+    } else {
+        Err(MnoteError::InvalidInput {
+            message: format!("the document spans too many pages ({pages:.0})"),
+        })
+    }
+}
+
+fn point(p: DocPoint) -> Vector2 {
+    let bounded = |v: f64| {
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-MAX_COORDINATE, MAX_COORDINATE)
+        }
+    };
+    Vector2::new(bounded(p.x), bounded(p.y))
+}
+
 /// Where content goes if the host names no position.
 fn import_position(s: &Session, position: Option<DocPoint>) -> Vector2 {
     position.map_or_else(
         || s.engine.camera.viewport().mins + Stroke::IMPORT_OFFSET_DEFAULT,
-        |p| Vector2::new(p.x, p.y),
+        point,
     )
 }
 
@@ -291,7 +323,7 @@ impl DocumentHandle {
 
     /// Stops the engine thread and waits for it. Later calls fail. Also happens on release.
     pub fn close(&self) {
-        self.shared.close();
+        self.shared.close(true);
     }
 
     /// Wait until everything posted before is processed.
@@ -337,16 +369,16 @@ impl DocumentHandle {
             ExportSpec::Document { title, prefs_json } => {
                 let prefs: Option<DocExportPrefs> = prefs_json.as_deref().map(parse).transpose()?;
                 let rx = self
-                    .query(move |s| s.engine.export_doc(title, prefs))
-                    .await?;
+                    .query(move |s| check_page_count(s).map(|()| s.engine.export_doc(title, prefs)))
+                    .await??;
                 Ok(vec![worker(rx).await?])
             }
             ExportSpec::Pages { prefs_json } => {
                 let prefs: Option<DocPagesExportPrefs> =
                     prefs_json.as_deref().map(parse).transpose()?;
                 let rx = self
-                    .query(move |s| s.engine.export_doc_pages(prefs))
-                    .await?;
+                    .query(move |s| check_page_count(s).map(|()| s.engine.export_doc_pages(prefs)))
+                    .await??;
                 worker(rx).await
             }
             ExportSpec::Selection { prefs_json } => {
@@ -404,7 +436,7 @@ impl DocumentHandle {
                     .query(move |s| {
                         let prefs = s.config.read().import_prefs.pdf_import_prefs;
                         let pos = match (position, prefs.page_spacing) {
-                            (Some(p), _) => Vector2::new(p.x, p.y),
+                            (Some(p), _) => point(p),
                             // Page by page starts at the left edge of the document.
                             (None, PdfImportPageSpacing::OnePerDocumentPage) => {
                                 Vector2::new(0.0, s.engine.camera.viewport().mins[1].max(0.0))
@@ -439,22 +471,26 @@ impl DocumentHandle {
         let Some(page) = page else {
             let rx = self
                 .query(move |s| {
-                    s.engine.generate_thumbnail(
-                        max_px,
-                        rnote_engine::engine::export::SelectionExportFormat::Png,
-                    )
+                    check_page_count(s).map(|()| {
+                        s.engine.generate_thumbnail(
+                            max_px,
+                            rnote_engine::engine::export::SelectionExportFormat::Png,
+                        )
+                    })
                 })
-                .await?;
+                .await??;
             return worker(rx).await?.ok_or_else(|| failed("nothing to draw"));
         };
         let content = self
             .query(move |s| {
-                s.engine
-                    .extract_pages_content(SplitOrder::default())
-                    .into_iter()
-                    .nth(page as usize)
+                check_page_count(s).map(|()| {
+                    s.engine
+                        .extract_pages_content(SplitOrder::default())
+                        .into_iter()
+                        .nth(page as usize)
+                })
             })
-            .await?
+            .await??
             .ok_or_else(|| MnoteError::InvalidInput {
                 message: format!("there is no page {page}"),
             })?;
@@ -473,13 +509,15 @@ impl DocumentHandle {
     /// Pages with content, in document coordinates.
     pub async fn page_bounds(&self) -> Result<Vec<DocRect>, MnoteError> {
         self.query(|s| {
-            s.engine
-                .pages_bounds_w_content(SplitOrder::default())
-                .into_iter()
-                .map(doc_rect)
-                .collect()
+            check_page_count(s).map(|()| {
+                s.engine
+                    .pages_bounds_w_content(SplitOrder::default())
+                    .into_iter()
+                    .map(doc_rect)
+                    .collect()
+            })
         })
-        .await
+        .await?
     }
 
     // History

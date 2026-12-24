@@ -69,8 +69,9 @@ public final class EngineDocument: Sendable {
         return EngineDocument(handle, events)
     }
 
+    // Closing waits for the engine, which must not happen on the main thread.
     deinit {
-        handle.close()
+        DispatchQueue.global(qos: .utility).async { [handle] in handle.close() }
     }
 
     /// Queue samples, oldest first. Returns the command number, 0 if the document takes none.
@@ -101,6 +102,10 @@ public final class EngineDocument: Sendable {
 }
 
 /// An immutable snapshot of what to draw. The buffers are valid as long as the frame is.
+///
+/// Swift may release an object right after its last use, which can be before a pointer taken from
+/// it is read. Read the buffers inside `withView` or `withImages`, or keep the frame alive with
+/// `withExtendedLifetime`.
 public final class Frame: @unchecked Sendable {
     private let handle: OpaquePointer
     private let pointer: UnsafePointer<MnoteFrameView>
@@ -112,6 +117,16 @@ public final class Frame: @unchecked Sendable {
 
     deinit {
         mnote_frame_release(handle)
+    }
+
+    /// Everything in the frame. The pointers in it are valid for the duration of `body`.
+    public func withView<R>(_ body: (MnoteFrameView) throws -> R) rethrows -> R {
+        try withExtendedLifetime(self) { try body(pointer.pointee) }
+    }
+
+    /// The images and their pixels, valid for the duration of `body`.
+    public func withImages<R>(_ body: (UnsafeBufferPointer<MnoteImage>) throws -> R) rethrows -> R {
+        try withExtendedLifetime(self) { try body(images) }
     }
 
     public var view: MnoteFrameView { pointer.pointee }

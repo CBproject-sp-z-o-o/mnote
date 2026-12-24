@@ -10,8 +10,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 export MNOTE_DEPS_DIR=${MNOTE_DEPS_DIR:-$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/build/apple-deps}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}
-# The release profile keeps debug info, which is several GB per target.
-export CARGO_PROFILE_RELEASE_DEBUG=0
+# Line tables are enough to symbolicate crashes, full debug info is several GB per target. They stay
+# in the libraries: the app's dSYM is made from them when it is linked.
+export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
 export CARGO_PROFILE_DEV_DEBUG=0
 jobs=${JOBS:-4}
 triples=("$@")
@@ -43,6 +44,10 @@ cbindgen --config crates/mnote-ffi/cbindgen.toml --output crates/mnote-ffi/inclu
         --language swift --no-format --out-dir "$gen/swift"
 )
 cp "$gen/swift/mnote_ffi.swift" apple/Packages/MnoteEngine/Sources/MnoteBindings/
+# cbindgen declares `enum X` and `typedef uintN_t X`, which Swift sees as two types of one name.
+# One typedef'd enum of that size instead.
+perl -0pi -e 's~^enum (\w+)\n#if[^\n]*\n  : (\w+)\n#endif[^\n]*\n \{\n(.*?)^\};\n#ifndef __cplusplus\n.*?^#endif // __cplusplus\n~typedef enum $1 : $2 {\n$3} $1;\n~gms' crates/mnote-ffi/include/mnote.h
+! grep -q '^typedef uint[0-9]*_t Mnote' crates/mnote-ffi/include/mnote.h || { echo "mnote.h: enum rewrite failed" >&2; exit 1; }
 cp "$gen/swift/mnote_ffiFFI.h" crates/mnote-ffi/include/mnote.h "$gen/include/"
 cat >"$gen/include/module.modulemap" <<'MAP'
 module mnote_ffiFFI {
@@ -59,8 +64,9 @@ args=()
 for triple in "${triples[@]}"; do
     mkdir -p "$gen/$triple"
     cp "$CARGO_TARGET_DIR/$triple/release/libmnote_ffi.a" "$gen/$triple/"
-    # drop debug info of the dependencies, it is most of the size
-    xcrun strip -S "$gen/$triple/libmnote_ffi.a" 2>/dev/null
+    # without line tables crash reports of the app could not be symbolicated
+    xcrun dwarfdump --debug-line "$gen/$triple/libmnote_ffi.a" 2>/dev/null | grep '"session.rs"' >/dev/null ||
+        { echo "$triple: no line tables for mnote-ffi" >&2; exit 1; }
     args+=(-library "$gen/$triple/libmnote_ffi.a" -headers "$gen/include")
 done
 xcodebuild -create-xcframework "${args[@]}" -output "$out/MnoteFFI.xcframework"

@@ -8,119 +8,53 @@
 #include <stdint.h>
 
 // `MnotePenSample.phase`.
-enum MnotePenPhase
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint8_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
+typedef enum MnotePenPhase : uint8_t {
   MnotePenPhase_Down = 0,
   MnotePenPhase_Move = 1,
   MnotePenPhase_Up = 2,
   MnotePenPhase_Hover = 3,
   MnotePenPhase_Cancel = 4,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum MnotePenPhase MnotePenPhase;
-#else
-typedef uint8_t MnotePenPhase;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
+} MnotePenPhase;
 
 // `MnotePenSample.tool`.
-enum MnoteTool
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint8_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
+typedef enum MnoteTool : uint8_t {
   MnoteTool_Pen = 0,
   MnoteTool_Eraser = 1,
   MnoteTool_Mouse = 2,
   MnoteTool_Touch = 3,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum MnoteTool MnoteTool;
-#else
-typedef uint8_t MnoteTool;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
+} MnoteTool;
 
 // Bits of `MnotePenSample.modifiers`. `Ctrl` is the engine's primary modifier: send Command as it.
-enum MnoteModifier
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint8_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
+typedef enum MnoteModifier : uint8_t {
   MnoteModifier_Shift = 1,
   MnoteModifier_Ctrl = 2,
   MnoteModifier_Alt = 4,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum MnoteModifier MnoteModifier;
-#else
-typedef uint8_t MnoteModifier;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
+} MnoteModifier;
 
 // `MnoteImage.blend`.
-enum MnoteBlend
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
+typedef enum MnoteBlend : uint32_t {
   MnoteBlend_Over = 0,
   MnoteBlend_Multiply = 1,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum MnoteBlend MnoteBlend;
-#else
-typedef uint32_t MnoteBlend;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
+} MnoteBlend;
 
 // `MnoteOverlayItem.kind`.
-enum MnoteOverlayKind
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
+typedef enum MnoteOverlayKind : uint32_t {
   MnoteOverlayKind_Fill = 0,
   MnoteOverlayKind_Stroke = 1,
   // Intersect the clip with the path until the matching `ClipPop`.
   MnoteOverlayKind_ClipPush = 2,
   MnoteOverlayKind_ClipPop = 3,
   MnoteOverlayKind_Raster = 4,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum MnoteOverlayKind MnoteOverlayKind;
-#else
-typedef uint32_t MnoteOverlayKind;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
+} MnoteOverlayKind;
 
 // `MnotePathElement.verb`, with 1, 1, 2, 3 and 0 points.
-enum MnotePathVerb
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
+typedef enum MnotePathVerb : uint32_t {
   MnotePathVerb_Move = 0,
   MnotePathVerb_Line = 1,
   MnotePathVerb_Quad = 2,
   MnotePathVerb_Cubic = 3,
   MnotePathVerb_Close = 4,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum MnotePathVerb MnotePathVerb;
-#else
-typedef uint32_t MnotePathVerb;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
+} MnotePathVerb;
 
 // An acquired frame. Release with `mnote_frame_release`.
 typedef struct MnoteFrame MnoteFrame;
@@ -288,7 +222,8 @@ extern "C" {
 #endif // __cplusplus
 
 // Queue samples, oldest first. Returns the command sequence number, or 0 if nothing was queued
-// (unknown, closed or crashed document, or invalid arguments).
+// (unknown, closed or crashed document, or no samples). A move or hover with a position which
+// is not finite is dropped; a down, up or cancel is kept at a neighbouring position.
 //
 // # Safety
 // `samples` must point to `n` samples.
@@ -300,8 +235,8 @@ uint64_t mnote_pen_push(uint64_t doc, const struct MnotePenSample *samples, size
 // `camera` must be null or point to a camera.
 uint64_t mnote_camera_set(uint64_t doc, const struct MnoteCamera *camera);
 
-// Advance animations to the display frame shown at `target_time` (same clock as samples).
-// Returns the command sequence number, or 0.
+// Advance animations by one display frame. Returns the command sequence number, or 0.
+// `target_time` is not used: the engine's animations step per call, not by time.
 uint64_t mnote_tick(uint64_t doc, double target_time);
 
 // The newest frame, or null if there is none newer than `last_seq` or the document is unknown.

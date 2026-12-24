@@ -116,3 +116,38 @@ private let camera = MnoteCamera(
     let png = try await document.handle.thumbnail(maxPx: 128, page: nil)
     #expect(png.starts(with: [0x89, 0x50]))
 }
+
+/// Each C enum is one type in Swift, with the width of the fields it goes into.
+@Test func enumsAreNotAmbiguous() {
+    let phase: MnotePenPhase = MnotePenPhase_Up
+    let tool: MnoteTool = MnoteTool_Mouse
+    let verb: MnotePathVerb = MnotePathVerb_Close
+    let kind: MnoteOverlayKind = MnoteOverlayKind_Raster
+    let widths: [UInt8] = [phase.rawValue, tool.rawValue]
+    let wide: [UInt32] = [verb.rawValue, kind.rawValue]
+    #expect(widths == [2, 2])
+    #expect(wide == [4, 4])
+}
+
+@Test(.timeLimit(.minutes(1))) func buffersAreReadWhileTheFrameLives() async throws {
+    let document = try EngineDocument()
+    document.setCamera(camera)
+    let command = drawStroke(document, at: (100, 100))
+    _ = try await settledFrame(document, after: command)
+    // The frame's last use is the call itself.
+    let sum = try #require(document.frame()).withImages { images in
+        images.reduce(0) { $0 + UnsafeBufferPointer(start: $1.data, count: $1.len).reduce(0) { $0 + Int($1) } }
+    }
+    #expect(sum > 0)
+}
+
+@MainActor @Test func makingAndReleasingADocumentDoNotBlockTheMainThread() throws {
+    let clock = ContinuousClock()
+    var document: EngineDocument?
+    let made = try clock.measure { document = try EngineDocument() }
+    _ = document?.handle.selectAll()
+    let released = clock.measure { document = nil }
+    print("EngineDocument() \(made), release \(released)")
+    #expect(made < .milliseconds(50))
+    #expect(released < .milliseconds(5))
+}
