@@ -55,7 +55,7 @@ nonisolated func replaceDocument(at url: URL, with data: Data, guardedBy writeGu
                     "The file cannot be read, so it was not overwritten. Your changes are kept.",
                 NSURLErrorKey: url,
             ])
-    case .changedByOthers, .deleted: break
+    case .changedByOthers, .deleted, .keptAside: break
     }
     return outcome
 }

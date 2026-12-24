@@ -134,7 +134,7 @@
                 vanished.value = true
                 refused.value = true
                 throw CocoaError(.userCancelled)
-            case .changedByOthers, .unreadable:
+            case .changedByOthers, .unreadable, .keptAside:
                 refused.value = true
                 throw CocoaError(.userCancelled)
             }

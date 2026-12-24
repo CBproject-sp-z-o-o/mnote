@@ -169,7 +169,10 @@ public final class DocumentSession {
 
     /// The content now in the file.
     /// - Parameter hash: of `data`, if the writer computed it off the main thread already.
-    public func saved(_ data: Data, revision: UInt64, hash: String? = nil) {
+    /// - Parameter engine: which the data came from, if it can have been replaced since.
+    public func saved(
+        _ data: Data, revision: UInt64, hash: String? = nil, from engine: AnyObject? = nil
+    ) {
         // A write which finished after a newer one.
         guard revision >= savedRevision else { return }
         savedData = data
@@ -226,7 +229,7 @@ public final class DocumentSession {
     }
 
     /// A write was refused because the file holds something else than we know.
-    public func writeWasRefused() async {
+    public func writeWasRefused(disk: Data? = nil) async {
         guard !conflict else { return }
         conflict = true
         await writeDraft(force: true)
@@ -276,13 +279,18 @@ public final class DocumentSession {
         return true
     }
 
+    public func mayRevert(disk: Data?) async -> Bool { true }
+
+    public func questionShown() {}
+
     /// Keep Mine: the next save may replace `disk`.
-    public func keepMine(over disk: Data?) {
+    @discardableResult public func keepMine(over disk: Data?) -> Bool {
         isDeleted = false
         conflict = false
         keptRevision = nil
         writeGuard.base = disk.map(contentHash)
         markRecovered()
+        return true
     }
 
     /// The file and our content agree, or the content lives elsewhere now.

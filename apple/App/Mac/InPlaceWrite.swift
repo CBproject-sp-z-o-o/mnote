@@ -76,7 +76,7 @@
             switch try replaceDocument(at: url, with: saved.data, guardedBy: writeGuard) {
             case .replaced: break
             case .deleted: return .deleted
-            case .changedByOthers, .unreadable: return .refused
+            case .changedByOthers, .unreadable, .keptAside: return .refused
             }
             let hash = contentHash(saved.data)
             if keepVersion { _ = try? NSFileVersion.addOfItem(at: url, withContentsOf: url) }

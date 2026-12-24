@@ -15,7 +15,16 @@ public enum SafeReplace {
         case deleted
         /// The file is there and cannot be read, so it is left alone.
         case unreadable
+        /// Another writer's version could not stay in the file and is at this place.
+        indirect case keptAside(URL, then: Outcome)
     }
+
+    public struct Leftover: Sendable {
+        public let copy: URL
+        public let target: URL
+    }
+
+    public static func leftovers(rescue: URL) -> [Leftover] { [] }
 
     private enum Content {
         case missing, unreadable
@@ -40,7 +49,7 @@ public enum SafeReplace {
     ///   - meanwhile: for tests, another writer between the check and the replacement.
     public static func replace(
         _ target: URL, with data: Data, base: String?, rescue: URL, swap: Bool? = nil,
-        meanwhile: (() -> Void)? = nil
+        meanwhile: (() -> Void)? = nil, beforeSwapBack: (() throws -> Void)? = nil
     ) throws -> Outcome {
         switch content(target) {
         case .unreadable: return .unreadable
@@ -88,6 +97,7 @@ public enum SafeReplace {
         if case .found(let hash) = out, hash == base { return .replaced }
         // Someone else's: put it back.
         disposable = false
+        try beforeSwapBack?()
         guard renamex_np(from, to, UInt32(RENAME_SWAP)) == 0 else {
             // The file was removed now; theirs still has to survive.
             try keep(new, in: rescue)
