@@ -19,7 +19,7 @@ use rand_distr::{Distribution, Uniform};
 
 impl Composer<TexturedOptions> for Line {
     fn composed_bounds(&self, options: &TexturedOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width * 0.5)
+        self.bounds().loosened(options.stroke_width.max(0.0) * 0.5)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &TexturedOptions) {
@@ -34,7 +34,7 @@ impl Composer<TexturedOptions> for Line {
 
 impl Composer<TexturedOptions> for PenPath {
     fn composed_bounds(&self, options: &TexturedOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width)
+        self.bounds().loosened(options.stroke_width.max(0.0))
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &TexturedOptions) {

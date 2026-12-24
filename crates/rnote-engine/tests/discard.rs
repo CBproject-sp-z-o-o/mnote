@@ -82,6 +82,18 @@ impl Session {
         }
     }
 
+    fn hover(&mut self, pos: Vector2) {
+        let element = self.element(pos);
+        let _ = self.engine.handle_pen_event(
+            PenEvent::Proximity {
+                element,
+                modifier_keys: HashSet::new(),
+            },
+            None,
+            self.time,
+        );
+    }
+
     fn line(&mut self, from: Vector2, to: Vector2) {
         self.press(from, to);
         self.up(to);
@@ -156,20 +168,60 @@ fn a_brush_stroke_in_progress() {
 }
 
 #[test]
-fn a_stroke_with_something_recorded_meanwhile() {
+fn a_stroke_interrupted_by_a_paste() {
     let mut s = Session::with_strokes();
-    let _ = s.engine.select_all_strokes();
-    let content = s.engine.extract_selection_content().unwrap();
-    let _ = s.engine.deselect_all_strokes();
+    // copied elsewhere, as selecting here would change the order of the strokes
+    let content = Session::with_strokes().engine.extract_document_content();
+    let count = |s: &Session| s.engine.take_snapshot().stroke_components.len();
+
     s.press(Vector2::new(100.0, 300.0), Vector2::new(400.0, 320.0));
+    assert_eq!(count(&s), 5);
     let _ = s.engine.insert_stroke_content(
         content,
         Vector2::new(100.0, 400.0),
         ImageSizeOption::RespectOriginalSize,
     );
-    let _ = s.engine.discard_current_input();
+    let flags = s.engine.discard_current_input();
+    assert!(flags.store_modified);
     // the four strokes and their pasted copies, not the one that was being drawn
-    assert_eq!(s.engine.take_snapshot().stroke_components.len(), 8);
+    assert_eq!(count(&s), 8);
+    // the paste is the only step since the four strokes
+    let _ = s.engine.undo(Instant::now());
+    assert_eq!(count(&s), 4);
+    let _ = s.engine.undo(Instant::now());
+    assert_eq!(count(&s), 3);
+    let _ = s.engine.redo(Instant::now());
+    let _ = s.engine.redo(Instant::now());
+    assert_eq!(count(&s), 8);
+}
+
+/// A pen seen hovering was lifted, even without pen up: that input cannot be discarded any more.
+#[test]
+fn hovering_ends_the_input() {
+    for (pen, tool) in [
+        (PenStyle::Brush, ToolStyle::Laser),
+        (PenStyle::Eraser, ToolStyle::Laser),
+        (PenStyle::Tools, ToolStyle::VerticalSpace),
+    ] {
+        let mut s = Session::with_strokes();
+        s.config.write().pens_config.eraser_config.style = EraserStyle::SplitCollidingStrokes;
+        s.config.write().pens_config.tools_config.style = tool;
+        let _ = s.engine.change_pen_style(pen);
+        let before = s.saved();
+        s.press(Vector2::new(250.0, 100.0), Vector2::new(250.0, 275.0));
+        s.hover(Vector2::new(600.0, 500.0));
+        let ended = s.saved();
+        assert_ne!(ended, before, "{pen:?}");
+        s.discard();
+        assert_eq!(s.saved(), ended, "{pen:?}");
+        // it is an undo step of its own
+        assert!(s.engine.can_undo());
+        let _ = s.engine.undo(Instant::now());
+        let _ = s.engine.redo(Instant::now());
+        assert_eq!(s.saved(), ended, "{pen:?}");
+        // and the next input is discarded as usual
+        s.assert_discarded(Vector2::new(150.0, 80.0), Vector2::new(150.0, 280.0));
+    }
 }
 
 #[test]
@@ -181,7 +233,14 @@ fn what_an_eraser_changed() {
         let mut s = Session::with_strokes();
         s.config.write().pens_config.eraser_config.style = style;
         let _ = s.engine.change_pen_style(PenStyle::Eraser);
-        s.assert_discarded(Vector2::new(250.0, 80.0), Vector2::new(250.0, 280.0));
+        // the steps of the pen hit the strokes
+        let (from, to) = (Vector2::new(250.0, 75.0), Vector2::new(250.0, 250.0));
+        let before = s.saved();
+        s.press(from, to);
+        assert_ne!(s.saved(), before);
+        s.discard();
+        assert_eq!(s.saved(), before);
+        s.assert_discarded(from, to);
     }
 }
 

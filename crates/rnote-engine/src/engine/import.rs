@@ -376,9 +376,11 @@ impl Engine {
         widget_flags |= self.change_pen_style(PenStyle::Selector);
 
         // calculate ratio
-        let ratio = match resize {
-            ImageSizeOption::ResizeImage(resize) => {
-                calculate_resize_ratio(resize, content.size().unwrap(), pos)
+        // Content that is empty or has no size has nothing to resize.
+        let size = content.size().filter(|size| size.x > 0.0 && size.y > 0.0);
+        let ratio = match (resize, size) {
+            (ImageSizeOption::ResizeImage(resize), Some(size)) => {
+                calculate_resize_ratio(resize, size, pos)
             }
             _ => 1.0f64,
         };
