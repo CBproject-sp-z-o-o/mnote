@@ -222,22 +222,15 @@
                 saveOperation == .saveOperation || saveOperation == .autosaveInPlaceOperation,
                 InPlaceWrite.allowed(url)
             {
-                // Writes queue behind each other. Not `performAsynchronousFileAccess`: AppKit's
-                // autosave calls this while it holds file access already.
-                performActivity(withSynchronousWaiting: false) { activityDone in
-                    nonisolated(unsafe) let activityDone = activityDone
-                    MainActor.assumeIsolated {
-                        let previous = self.writing
-                        self.writing = Task {
-                            await previous?.value
-                            let error = await self.writeInPlace(url, saveOperation)
-                            activityDone()
-                            completionHandler(error)
-                            if (error as? CocoaError)?.code == .userCancelled {
-                                await self.writeWasRefused()
-                            }
-                        }
-                    }
+                // Writes queue behind each other, and nothing else: AppKit calls this while it
+                // holds file access or an activity of its own, and either of those, asked for
+                // again here, would never be granted.
+                let previous = writing
+                writing = Task {
+                    await previous?.value
+                    let error = await writeInPlace(url, saveOperation)
+                    completionHandler(error)
+                    if (error as? CocoaError)?.code == .userCancelled { await writeWasRefused() }
                 }
                 return
             }
