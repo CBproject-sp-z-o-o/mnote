@@ -28,6 +28,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::io::{BufWriter, Read, Write};
 use tracing::debug;
+use tracing::warn;
 
 /// Compress bytes with gzip.
 fn compress_to_gzip(to_compress: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
@@ -131,7 +132,7 @@ pub(crate) fn save_engine_snapshot(snapshot: &EngineSnapshot) -> anyhow::Result<
         let serialized = wrapper
             .serialize(&mut serde_json::Serializer::with_formatter(
                 &mut writer,
-                AsThroughValue,
+                AsThroughValue::default(),
             ))
             .and_then(|()| writer.flush().map_err(serde_json::Error::io));
         // Closes the channel, which ends the compressor.
@@ -144,11 +145,51 @@ pub(crate) fn save_engine_snapshot(snapshot: &EngineSnapshot) -> anyhow::Result<
     })
 }
 
+/// The fields of a snapshot which may be `null`. Every other `null` stands for a number.
+/// `value` is that of a slot without a stroke.
+const NULLABLE: [&str; 5] = ["fill_color", "max_width", "seed", "stroke_color", "value"];
+
 /// Writes numbers as they come out after going through an [ijson::IValue]: the sign of zero is
 /// lost there, and `f32`s become `f64`s.
-struct AsThroughValue;
+///
+/// serde_json writes numbers which are not finite as `null`, and such a file cannot be opened
+/// again. Zero is written for them.
+#[derive(Default)]
+struct AsThroughValue {
+    in_key: bool,
+    nullable: bool,
+}
 
 impl serde_json::ser::Formatter for AsThroughValue {
+    fn begin_object_key<W: ?Sized + Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        self.in_key = true;
+        serde_json::ser::CompactFormatter.begin_object_key(writer, first)
+    }
+
+    fn end_object_key<W: ?Sized + Write>(&mut self, _writer: &mut W) -> std::io::Result<()> {
+        self.in_key = false;
+        Ok(())
+    }
+
+    fn write_string_fragment<W: ?Sized + Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
+        if self.in_key {
+            self.nullable = NULLABLE.contains(&fragment);
+        }
+        writer.write_all(fragment.as_bytes())
+    }
+
+    fn write_null<W: ?Sized + Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+        writer.write_all(if self.nullable { b"null" } else { b"0.0" })
+    }
+
     fn write_f32<W: ?Sized + Write>(&mut self, writer: &mut W, value: f32) -> std::io::Result<()> {
         self.write_f64(writer, value.into())
     }
@@ -192,10 +233,55 @@ pub(crate) fn load_engine_snapshot(bytes: &[u8]) -> anyhow::Result<EngineSnapsho
 /// return exactly what this does, or nothing.
 fn load_plain(bytes: &[u8]) -> anyhow::Result<EngineSnapshot> {
     let json = decompress_from_gzip(bytes).context("decompressing bytes failed.")?;
-    let rnote_file = load_from_json(&json).context("loading RnoteFile from bytes failed.")?;
-    let snapshot: EngineSnapshot = ijson::from_value(&rnote_file.engine_snapshot)?;
+    let mut rnote_file = load_from_json(&json).context("loading RnoteFile from bytes failed.")?;
+    let snapshot: EngineSnapshot = match ijson::from_value(&rnote_file.engine_snapshot) {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            // Earlier versions saved numbers which are not finite as `null`.
+            // Only the geometry of strokes and the view, where a wrong value shows up and does
+            // no harm.
+            let repaired = ["stroke_components", "camera"]
+                .into_iter()
+                .filter_map(|key| {
+                    let value = rnote_file.engine_snapshot.get_mut(key)?;
+                    Some(repair_numbers(value, key))
+                })
+                .sum::<usize>();
+            if repaired == 0 {
+                return Err(e.into());
+            }
+            warn!("The file holds {repaired} values which are no numbers, they were replaced.");
+            let mut snapshot: EngineSnapshot = ijson::from_value(&rnote_file.engine_snapshot)?;
+            snapshot.repaired_numbers = repaired;
+            snapshot
+        }
+    };
     check_stroke_count(&rnote_file.engine_snapshot, &snapshot)?;
     Ok(snapshot)
+}
+
+/// Replace the `null`s standing for numbers, returning how many. `key` is the field holding
+/// `value`.
+fn repair_numbers(value: &mut ijson::IValue, key: &str) -> usize {
+    if value.is_null() {
+        if NULLABLE.contains(&key) {
+            return 0;
+        }
+        *value = match key {
+            "pressure" => ijson::IValue::from(0.5),
+            _ => ijson::IValue::from(0),
+        };
+        1
+    } else if let Some(array) = value.as_array_mut() {
+        array.iter_mut().map(|v| repair_numbers(v, key)).sum()
+    } else if let Some(object) = value.as_object_mut() {
+        object
+            .iter_mut()
+            .map(|(k, v)| repair_numbers(v, k.as_str()))
+            .sum()
+    } else {
+        0
+    }
 }
 
 /// Losing strokes when loading would lose them for good with the next save.
@@ -366,14 +452,24 @@ mod tests {
             1.5e300,
             9_007_199_254_740_993.0,
             f64::MIN_POSITIVE,
-            f64::INFINITY,
-            f64::NAN,
         ] {
             let mut snapshot = EngineSnapshot::default();
             snapshot.document.x = x;
             snapshot.document.config.background.color.r = x;
             snapshot.chrono_counter = u32::MAX;
             assert_saved_as_through_a_value(&snapshot);
+        }
+    }
+
+    #[test]
+    fn saving_never_writes_a_file_which_does_not_open() {
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut snapshot = EngineSnapshot::default();
+            snapshot.document.x = x;
+            snapshot.document.config.background.color.r = x;
+            let loaded = load_engine_snapshot(&save_engine_snapshot(&snapshot).unwrap()).unwrap();
+            assert_eq!(loaded.document.x, 0.0);
+            assert_eq!(loaded.repaired_numbers, 0);
         }
     }
 

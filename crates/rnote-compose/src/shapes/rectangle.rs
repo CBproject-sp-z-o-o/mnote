@@ -36,7 +36,11 @@ impl Default for Rectangle {
 
 impl Shapeable for Rectangle {
     fn bounds(&self) -> Aabb {
-        self.affine.transform_aabb(self.cuboid.local_aabb())
+        // The half extents of a rectangle dragged up or to the left are negative.
+        self.affine.transform_aabb(Aabb::from_half_extents(
+            Vector2::ZERO,
+            self.cuboid.half_extents.abs(),
+        ))
     }
 
     fn hitboxes(&self) -> Vec<Aabb> {

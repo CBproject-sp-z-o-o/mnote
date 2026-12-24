@@ -85,6 +85,33 @@ impl Camera {
     pub const OVERSHOOT_HORIZONTAL: f64 = 96.0;
     pub const OVERSHOOT_VERTICAL: f64 = 96.0;
 
+    /// Bring the values of a file into the range the engine works with. A zoom of zero or less
+    /// never ends a layout or panics.
+    pub(crate) fn sanitise(&mut self) {
+        // Far outside any document, at every zoom.
+        const MAX_OFFSET: f64 = 1e8;
+        const MAX_SIZE: f64 = 16384.0;
+        let default = Self::default();
+
+        self.zoom = if self.zoom > 0.0 && self.zoom.is_finite() {
+            self.zoom.clamp(Self::ZOOM_MIN, Self::ZOOM_MAX)
+        } else {
+            default.zoom
+        };
+        for i in 0..2 {
+            self.offset[i] = if self.offset[i].is_finite() {
+                self.offset[i].clamp(-MAX_OFFSET, MAX_OFFSET)
+            } else {
+                default.offset[i]
+            };
+            self.size[i] = if self.size[i] >= 1.0 {
+                self.size[i].min(MAX_SIZE)
+            } else {
+                default.size[i]
+            };
+        }
+    }
+
     pub fn with_zoom(mut self, zoom: f64) -> Self {
         self.zoom = zoom.clamp(Self::ZOOM_MIN, Self::ZOOM_MAX);
         self

@@ -33,7 +33,7 @@ go into **one ordered queue**; engine tasks (render results, timers) are handled
 | Call | Behaviour |
 |---|---|
 | `mnote_*`, and `DocumentHandle` calls returning `u64` | post and return at once, any thread |
-| `uiState()`, `id()`, `sourceFormatVersion()` | read a cached value |
+| `uiState()`, `id()`, `sourceFormatVersion()`, `repairedNumbers()` | read a cached value |
 | `async` calls | run after everything posted before; the engine thread only takes a snapshot, encoding runs on a worker |
 | `close()` | waits for the engine thread, every caller |
 | release of a `DocumentHandle` or `EngineDocument` | closes without waiting, safe on the main thread |
@@ -192,6 +192,17 @@ its own thread (8 MiB stacks).
 | 10 000 pages | hardly, e.g. one stroke dragged very far away | `pageBounds` lists 10 000; page exports fail with a message instead of leaving pages out. Saving and selection export are not affected |
 | 4096 hitboxes per shape | a shape longer than about 61 000 points | selecting and erasing it get coarser. Not saved, nothing lost |
 | 3 000 000 dots per textured line | only a file with absurd sizes | it is drawn and exported sparser. The stroke is saved unchanged |
+
+### Damaged values
+
+Saving writes 0 for a number which is not finite, never `null`, so what is saved opens again.
+Files which already hold `null` in place of a number of a stroke or the camera (rnote writes
+those, and cannot open them) are read with 0, or 0.5 for a pressure. `repairedNumbers()` is then above 0: tell the user to check
+the document. A zoom, offset or size the camera cannot work with is replaced.
+
+A stroke whose geometry cannot be drawn is kept and saved, but is not shown, selected, erased,
+recoloured or moved, and its page can be removed without losing it. Only clearing the document
+removes it.
 
 ## Errors
 

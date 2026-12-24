@@ -10,7 +10,7 @@ use crate::Image;
 use crate::Svg;
 use crate::fileformats::xoppformat::{self, XoppColor};
 use crate::store::chrono_comp::StrokeLayer;
-use crate::strokes::textstroke::{TextAttribute, TextStyle};
+use crate::strokes::textstroke::TextStyle;
 use crate::{Drawable, utils};
 use p2d::bounding_volume::Aabb;
 use p2d::glamx::DAffine2;
@@ -247,7 +247,7 @@ impl Transformable for Stroke {
 
 /// Coordinates, sizes and stroke widths beyond these are not drawn. Files can hold any number.
 const MAX_COORDINATE: f64 = 1e7;
-const MAX_STROKE_WIDTH: f64 = 1e4;
+pub(crate) const MAX_STROKE_WIDTH: f64 = 1e4;
 
 fn sane_point(point: Vector2) -> bool {
     // false for NaN
@@ -255,14 +255,15 @@ fn sane_point(point: Vector2) -> bool {
 }
 
 /// A box of the given half extents, centered on the origin and then transformed.
+///
+/// The half extents of a rectangle dragged up or to the left are negative.
 fn sane_box(half_extents: Vector2, affine: &DAffine2) -> bool {
     let matrix = affine.matrix2;
+    let half_extents = half_extents.abs();
     let reach = matrix.x_axis.abs() * half_extents.x
         + matrix.y_axis.abs() * half_extents.y
         + affine.translation.abs();
-    half_extents.x >= 0.0
-        && half_extents.y >= 0.0
-        && sane_point(half_extents)
+    sane_point(half_extents)
         && sane_point(reach)
         && matrix.x_axis.abs().max_element() <= MAX_COORDINATE
         && matrix.y_axis.abs().max_element() <= MAX_COORDINATE
@@ -281,7 +282,7 @@ fn sane_image(image: &Image) -> bool {
         && sane_rectangle(&image.rectangle)
 }
 
-fn sane_size(size: f64) -> bool {
+pub(crate) fn sane_size(size: f64) -> bool {
     size > 0.0 && size <= MAX_STROKE_WIDTH
 }
 
@@ -347,16 +348,6 @@ impl Stroke {
                     && style
                         .max_width()
                         .is_none_or(|w| (0.0..=MAX_COORDINATE).contains(&w))
-                    && style.ranged_text_attributes.iter().all(|attr| {
-                        attr.range.start <= attr.range.end
-                            && attr.range.end <= textstroke.text.len()
-                            && textstroke.text.is_char_boundary(attr.range.start)
-                            && textstroke.text.is_char_boundary(attr.range.end)
-                            && match attr.attribute {
-                                TextAttribute::FontSize(size) => sane_size(size),
-                                _ => true,
-                            }
-                    })
             }
             Stroke::VectorImage(vectorimage) => {
                 let size = vectorimage.intrinsic_size;
@@ -523,7 +514,7 @@ impl Stroke {
         // extract the maximum width ( the widths in xournal++'s format are not relative to the stroke width).
         let max_width = widths.iter().cloned().reduce(f64::max);
 
-        if let Some(max_width) = max_width {
+        if let Some(max_width) = max_width.filter(|&w| w > 0.0) {
             // the stroke width in rnote needs to be the maximum of all widths
             stroke_width = max_width;
 
@@ -532,7 +523,7 @@ impl Stroke {
                 .iter_mut()
                 .for_each(|coord_width| *coord_width /= max_width);
         } else {
-            // If there are no coordinate widths, we fill the widths vector with pressure 1.0 for a constant width stroke.
+            // If there are no coordinate widths, or all of them are zero, we fill the widths vector with pressure 1.0 for a constant width stroke.
             widths = (0..coords.len()).map(|_| 1.0).collect();
         };
 

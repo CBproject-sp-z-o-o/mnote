@@ -25,7 +25,7 @@ use rayon::iter::{IntoParallelIterator, IntoParallelRefMutIterator, ParallelIter
 use rnote_compose::shapes::Shapeable;
 use serde::{Deserialize, Serialize};
 use slotmap::{SecondaryMap, SlotMap};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 use tracing::debug;
@@ -164,6 +164,11 @@ pub struct StrokeStore {
     /// Value must be kept equal to the [ChronoComponent] of the newest inserted or modified stroke.
     #[serde(rename = "chrono_counter")]
     chrono_counter: u32,
+    /// Strokes from a file with geometry that cannot be drawn. Their bounds are meaningless, so
+    /// they are left out of everything that goes by place: showing, selecting, erasing and
+    /// recolouring, moving with vertical space, removing a page. They are saved as they came.
+    /// Clearing the document removes them like all others.
+    undrawable: HashSet<StrokeKey>,
     #[serde(skip)]
     render_components: SecondaryMap<StrokeKey, RenderComponent>,
     #[serde(skip)]
@@ -208,6 +213,7 @@ impl Default for StrokeStore {
             key_tree: KeyTree::default(),
 
             chrono_counter: 0,
+            undrawable: HashSet::new(),
             geometry_revision: 0,
             history_revision: 0,
         }
@@ -229,6 +235,12 @@ impl StrokeStore {
         self.stroke_components = snapshot.stroke_components;
         self.chrono_components = snapshot.chrono_components;
         self.chrono_counter = snapshot.chrono_counter;
+        self.undrawable = self
+            .stroke_components
+            .iter()
+            .filter(|(_, stroke)| !stroke.is_drawable())
+            .map(|(key, _)| key)
+            .collect();
 
         // All geometries in parallel, then the tree in one go.
         let mut strokes: Vec<(StrokeKey, &mut Arc<Stroke>)> =
@@ -584,7 +596,11 @@ impl StrokeStore {
     fn insert_stroke_unindexed(&mut self, stroke: Stroke, layer: Option<StrokeLayer>) -> StrokeKey {
         let layer = layer.unwrap_or_else(|| stroke.extract_default_layer());
 
+        let drawable = stroke.is_drawable();
         let key = Arc::make_mut(&mut self.stroke_components).insert(Arc::new(stroke));
+        if !drawable {
+            self.undrawable.insert(key);
+        }
         self.chrono_counter = self.chrono_counter.saturating_add(1);
 
         Arc::make_mut(&mut self.trash_components).insert(key, Arc::new(TrashComponent::default()));
@@ -621,6 +637,7 @@ impl StrokeStore {
         Arc::make_mut(&mut self.selection_components).remove(key);
         Arc::make_mut(&mut self.chrono_components).remove(key);
         self.render_components.remove(key);
+        self.undrawable.remove(&key);
 
         self.key_tree.remove_with_key(key);
         Arc::make_mut(&mut self.stroke_components)
@@ -634,6 +651,7 @@ impl StrokeStore {
         Arc::make_mut(&mut self.trash_components).clear();
         Arc::make_mut(&mut self.selection_components).clear();
         Arc::make_mut(&mut self.chrono_components).clear();
+        self.undrawable.clear();
 
         self.chrono_counter = 0;
         let widget_flags = self.clear_history(HistoryEntry::default());

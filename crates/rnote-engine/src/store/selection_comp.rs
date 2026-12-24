@@ -48,6 +48,9 @@ impl StrokeStore {
 
     /// Set if the stroke is currently selected.
     pub(crate) fn set_selected(&mut self, key: StrokeKey, selected: bool) {
+        if selected && self.undrawable.contains(&key) {
+            return;
+        }
         if let Some(selection_comp) = Arc::make_mut(&mut self.selection_components)
             .get_mut(key)
             .map(Arc::make_mut)

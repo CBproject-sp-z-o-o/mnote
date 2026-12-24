@@ -96,8 +96,12 @@ impl Transformable for ShapeStroke {
         self.shape.scale(scale);
         // Using the geometric mean behaves the best when scaling non-uniformly.
         let scale_scalar = (scale[0] * scale[1]).sqrt();
-        self.style
-            .set_stroke_width(self.style.stroke_width() * scale_scalar);
+        // Many resizes must not end at a width which hides the stroke.
+        let width = self.style.stroke_width() * scale_scalar;
+        if width.is_finite() {
+            self.style
+                .set_stroke_width(width.min(super::stroke::MAX_STROKE_WIDTH));
+        }
     }
 }
 
