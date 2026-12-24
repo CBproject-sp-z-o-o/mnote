@@ -84,7 +84,7 @@ fn next_task(rx: &mut EngineTaskReceiver, timeout: Duration) -> Option<EngineTas
 
 /// Process all engine tasks, including the ones of renderings that are still running.
 fn drain(engine: &mut Engine, rx: &mut EngineTaskReceiver) {
-    while let Some(task) = next_task(rx, Duration::from_millis(300)) {
+    while let Some(task) = next_task(rx, Duration::from_secs(3)) {
         let _ = engine.handle_engine_task(task);
     }
 }

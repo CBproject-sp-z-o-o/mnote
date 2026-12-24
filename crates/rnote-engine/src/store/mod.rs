@@ -42,10 +42,24 @@ pub(crate) fn edit_pool() -> &'static rayon::ThreadPool {
     static POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
         rayon::ThreadPoolBuilder::new()
             .thread_name(|i| format!("rnote-edit-{i}"))
+            .start_handler(|_| set_interactive_priority())
             .build()
             .expect("starting the edit threads failed")
     });
     &POOL
+}
+
+/// The pointer handling waits for these threads, so they go before the background renderings.
+fn set_interactive_priority() {
+    #[cfg(target_vendor = "apple")]
+    {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+        // SAFETY: only changes the scheduling of the calling thread. Failing leaves it as it was.
+        unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+    }
 }
 
 /// The document geometry, as far as undo restores it.

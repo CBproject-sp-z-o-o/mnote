@@ -259,6 +259,11 @@ extern "C" {
 // `samples` must point to `n` samples.
 uint64_t mnote_pen_push(uint64_t doc, const struct MnotePenSample *samples, size_t n);
 
+// Throw away the pen input since the last pen down, such as a palm's stroke once the Pencil
+// arrives. It takes its place in the queue: samples pushed before belong to what is discarded,
+// samples pushed after do not. No undo step is added. Returns the command sequence number, or 0.
+uint64_t mnote_pen_discard(uint64_t doc);
+
 // Set the view. Only the latest value matters. Returns the camera sequence number, or 0.
 //
 // # Safety

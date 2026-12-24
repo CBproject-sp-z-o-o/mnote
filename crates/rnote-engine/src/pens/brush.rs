@@ -43,6 +43,18 @@ impl Default for Brush {
     }
 }
 
+impl Brush {
+    /// Stop drawing and give up the stroke in progress.
+    pub(crate) fn take_stroke(&mut self) -> Option<StrokeKey> {
+        match std::mem::replace(&mut self.state, BrushState::Idle) {
+            BrushState::Idle => None,
+            BrushState::Drawing {
+                current_stroke_key, ..
+            } => Some(current_stroke_key),
+        }
+    }
+}
+
 impl PenBehaviour for Brush {
     fn init(&mut self, _engine_view: &EngineView) -> WidgetFlags {
         WidgetFlags::default()
