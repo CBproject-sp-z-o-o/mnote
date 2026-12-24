@@ -79,8 +79,8 @@ Committed text: `handle.text(text:)`. Marked (IME) text is not supported yet.
 `mnote_pen_discard` (`document.discardCurrentInput()`) removes what the pen has done since its last
 down, for a palm or finger stroke when the Pencil arrives or a second finger lands. Nothing is added
 to the undo history. It is queued with the samples: those pushed before it belong to the discarded
-input, so push none of that touch afterwards, a later move would start a new stroke. Push from one
-thread, so that the order is the one you mean. With no input in progress it does nothing.
+input, so push none of that touch afterwards, a later move would start a new stroke. A push of any size is one
+piece: a discard from another thread lands before or after all of it, not inside. With no input in progress it does nothing.
 
 ## Camera
 

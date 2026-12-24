@@ -37,9 +37,6 @@ pub enum MnoteModifier {
     Alt = 4,
 }
 
-/// Larger pushes are queued in pieces of this size.
-const CHUNK: usize = 4096;
-
 /// One input sample.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -75,11 +72,7 @@ pub unsafe extern "C" fn mnote_pen_push(doc: u64, samples: *const MnotePenSample
     catch_unwind(|| {
         // SAFETY: the caller guarantees `n` samples.
         let samples = unsafe { std::slice::from_raw_parts(samples, n) };
-        session::lookup(doc).map_or(0, |d| {
-            samples
-                .chunks(CHUNK)
-                .fold(0, |_, chunk| d.push_pen(chunk.to_vec()))
-        })
+        session::lookup(doc).map_or(0, |d| d.push_pen(samples))
     })
     .unwrap_or(0)
 }

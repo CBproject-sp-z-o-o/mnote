@@ -185,9 +185,40 @@ pub(crate) fn load_engine_snapshot(bytes: &[u8]) -> anyhow::Result<EngineSnapsho
     if let Some(snapshot) = current::parse(bytes) {
         return Ok(snapshot);
     }
+    load_plain(bytes)
+}
+
+/// The path through JSON values, which reads every version. [current::parse] has to accept and
+/// return exactly what this does, or nothing.
+fn load_plain(bytes: &[u8]) -> anyhow::Result<EngineSnapshot> {
     let json = decompress_from_gzip(bytes).context("decompressing bytes failed.")?;
     let rnote_file = load_from_json(&json).context("loading RnoteFile from bytes failed.")?;
-    Ok(ijson::from_value(&rnote_file.engine_snapshot)?)
+    let snapshot: EngineSnapshot = ijson::from_value(&rnote_file.engine_snapshot)?;
+    check_stroke_count(&rnote_file.engine_snapshot, &snapshot)?;
+    Ok(snapshot)
+}
+
+/// Losing strokes when loading would lose them for good with the next save.
+fn check_stroke_count(json: &ijson::IValue, snapshot: &EngineSnapshot) -> anyhow::Result<()> {
+    let in_file = json
+        .get("stroke_components")
+        .and_then(|slots| slots.as_array())
+        .map_or(0, |slots| {
+            slots
+                .iter()
+                .filter(|slot| {
+                    // A slot is an object, or an array of value and version.
+                    let value = slot.get("value").or_else(|| slot.as_array()?.first());
+                    value.is_some_and(|value| !value.is_null())
+                })
+                .count()
+        });
+    anyhow::ensure!(
+        snapshot.stroke_components.len() == in_file,
+        "the file holds {in_file} strokes, but {} were loaded",
+        snapshot.stroke_components.len()
+    );
+    Ok(())
 }
 
 fn load_from_json(json: &[u8]) -> anyhow::Result<RnoteFile> {
