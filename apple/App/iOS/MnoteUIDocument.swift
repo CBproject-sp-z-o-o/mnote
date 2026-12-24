@@ -132,6 +132,18 @@
             }
         }
 
+        /// Closing does not save a protected file, so the draft must be on disk first: the system's
+        /// back button closes without asking the app.
+        override func close(completionHandler: (@Sendable (Bool) -> Void)? = nil) {
+            nonisolated(unsafe) let document = self
+            MainActor.assumeIsolated {
+                do { try document.session?.flushDraft() } catch {
+                    document.session?.errorMessage = error.localizedDescription
+                }
+            }
+            super.close(completionHandler: completionHandler)
+        }
+
         override var hasUnsavedChanges: Bool {
             protected.value ? false : super.hasUnsavedChanges
         }

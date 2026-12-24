@@ -1,6 +1,7 @@
 #if os(macOS) && DEBUG
     import AppKit
     import MnoteCore
+    import ScreenCaptureKit
 
     final class MacScriptHost: ScriptHost {
         private var document: MnoteDocument?
@@ -72,14 +73,25 @@
             document = NSDocumentController.shared.documents.last as? MnoteDocument
         }
 
-        /// The window as the app draws it itself: no screen recording permission needed.
-        func scriptScreenshot(_ url: URL) throws {
-            guard let view = try need().windowControllers.first?.window?.contentView?.superview,
-                let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        /// A picture of the app's own window, which needs no screen recording permission.
+        /// Printed as base64, as the test script cannot reach into the container.
+        func scriptScreenshot() async throws -> Data {
+            guard let number = try need().windowControllers.first?.window?.windowNumber
             else { throw CocoaError(.featureUnsupported) }
-            view.cacheDisplay(in: view.bounds, to: image)
-            try image.representation(using: .png, properties: [:])?.write(to: url)
-            print("@ window \(view.window?.windowNumber ?? 0)")
+            let content = try await SCShareableContent.currentProcess
+            guard let window = content.windows.first(where: { Int($0.windowID) == number })
+            else { throw CocoaError(.featureUnsupported) }
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            let configuration = SCStreamConfiguration()
+            configuration.width = Int(filter.contentRect.width * 2)
+            configuration.height = Int(filter.contentRect.height * 2)
+            let image = try await SCScreenshotManager.captureImage(
+                contentFilter: filter, configuration: configuration)
+            guard
+                let png = NSBitmapImageRep(cgImage: image)
+                    .representation(using: .png, properties: [:])
+            else { throw CocoaError(.fileWriteUnknown) }
+            return png
         }
 
         func scriptChoose(_ choice: SaveChoice, copy: URL?) async throws {

@@ -136,9 +136,15 @@
             host?.removeFromParent()
             let new = UIHostingController(rootView: IOSEditor(session: session, controller: self))
             addChild(new)
-            new.view.frame = view.bounds
-            new.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            new.view.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(new.view)
+            // Below the document's navigation bar.
+            NSLayoutConstraint.activate([
+                new.view.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                new.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                new.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                new.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            ])
             new.didMove(toParent: self)
             host = new
         }
@@ -357,7 +363,7 @@
         }
     }
 
-    /// The editor inside its own navigation bar, with the way back to the documents.
+    /// The editor with its tools at the bottom; the bar at the top is the document view controller's.
     private struct IOSEditor: View {
         let session: DocumentSession
         weak var controller: DocumentViewController?
@@ -365,16 +371,10 @@
         var body: some View {
             NavigationStack {
                 EditorView(session: session)
-                    .navigationTitle(session.name)
-                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbarVisibility(.hidden, for: .navigationBar)
                     .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Documents", systemImage: "folder") {
-                                Task { await controller?.closeCurrent(); controller?.hideEditor() }
-                            }
-                        }
                         if session.gate.isLocked, session.isDirty {
-                            ToolbarItem(placement: .topBarLeading) {
+                            ToolbarItem(placement: .bottomBar) {
                                 Button("Save…") { controller?.askAboutOlderFile() }
                             }
                         }
@@ -382,5 +382,4 @@
             }
         }
     }
-
 #endif

@@ -12,11 +12,18 @@ struct EditorView: View {
         (.selector, "Selector", "lasso"), (.tools, "Tools", "wrench.and.screwdriver"),
     ]
 
+    // On iOS the top bar belongs to the document (name, back, rename).
+    #if os(iOS)
+        private static let toolPlacement = ToolbarItemPlacement.bottomBar
+    #else
+        private static let toolPlacement = ToolbarItemPlacement.primaryAction
+    #endif
+
     var body: some View {
         CanvasSeam(session: session)
             .ignoresSafeArea(edges: .bottom)
             .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
+                ToolbarItemGroup(placement: Self.toolPlacement) {
                     Button("Undo", systemImage: "arrow.uturn.backward") { session.undo() }
                         .disabled(!(session.state?.canUndo ?? false))
                     Button("Redo", systemImage: "arrow.uturn.forward") { session.redo() }

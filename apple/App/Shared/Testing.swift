@@ -18,7 +18,7 @@
         func scriptActivate()
         var windowSummary: String { get }
         func scriptNewTab()
-        func scriptScreenshot(_ url: URL) throws
+        func scriptScreenshot() async throws -> Data
     }
 
     /// Scripted tests inside the app process, so that no test takes over mouse or keyboard.
@@ -168,7 +168,8 @@
             case "resetDefaults": DefaultsStore.shared.reset()
             case "windows": log("windows \(host.windowSummary)")
             case "newTab": host.scriptNewTab()
-            case "screenshot": try host.scriptScreenshot(url(args[0]))
+            case "screenshot":
+                log("png \(try await host.scriptScreenshot().base64EncodedString())")
             // Load every .rnote below a folder of the temporary folder.
             case "verify":
                 let folder = url(args[0])

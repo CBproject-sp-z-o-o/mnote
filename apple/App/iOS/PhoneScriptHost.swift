@@ -52,7 +52,8 @@
 
         var windowSummary: String { "scenes=\(UIApplication.shared.connectedScenes.count)" }
         func scriptNewTab() {}
-        func scriptScreenshot(_ url: URL) throws { throw CocoaError(.featureUnsupported) }
+        // `simctl io screenshot` does it on the simulator.
+        func scriptScreenshot() async throws -> Data { throw CocoaError(.featureUnsupported) }
 
         func scriptChoose(_ choice: SaveChoice, copy: URL?) async throws {
             try await controller.resolve(choice, copyURL: copy)
