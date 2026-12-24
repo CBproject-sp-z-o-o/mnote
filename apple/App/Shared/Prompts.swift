@@ -60,6 +60,19 @@ struct DocumentPrompt {
             ])
     }
 
+    static func large(
+        _ name: String, memory: String, open: @escaping () -> Void, cancel: @escaping () -> Void
+    ) -> DocumentPrompt {
+        DocumentPrompt(
+            title: "Open “\(name)” anyway?",
+            message: "This document needs \(memory) of memory. The app may be closed by the "
+                + "system if there is not enough.",
+            buttons: [
+                Button(title: "Open Anyway", action: open),
+                Button(title: "Cancel", role: .cancel, action: cancel),
+            ])
+    }
+
     static func untitled(
         _ name: String, save: @escaping () -> Void, delete: @escaping () -> Void,
         cancel: @escaping () -> Void

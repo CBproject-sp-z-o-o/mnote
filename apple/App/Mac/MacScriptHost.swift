@@ -34,7 +34,17 @@
             let (opened, _) = try await NSDocumentController.shared.openDocument(
                 withContentsOf: url, display: true)
             document = opened as? MnoteDocument
-            try await document?.ready()
+            // A question while loading waits for `click`.
+            let ready = Task { try await document?.ready() }
+            var done = false
+            Task {
+                _ = await ready.result
+                done = true
+            }
+            while !done, Testing.prompt == nil {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            if done { try await ready.value }
         }
 
         func scriptSaveAs(_ url: URL) async throws {

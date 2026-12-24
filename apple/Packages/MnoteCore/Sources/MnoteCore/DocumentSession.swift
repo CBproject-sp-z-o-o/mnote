@@ -70,7 +70,8 @@ public final class DocumentSession {
         gate: SaveGate = SaveGate(), draftID: UUID = UUID(), drafts: DraftStore = DraftStore(),
         savedData: Data? = nil,
         reopen: @escaping @Sendable (Data) async throws -> any DocumentEngine = {
-            try await EngineDocument.open(data: $0)
+            // It was open a moment ago.
+            try await EngineDocument.open(data: $0, allowLarge: true)
         }
     ) {
         self.engine = engine

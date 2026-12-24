@@ -99,14 +99,32 @@
             guard loading == nil, let (data, isRnote) = unread.value else { return }
             loading = Task {
                 do {
-                    let loaded = try await LoadedDocument.loadAsync(data: data, isRnote: isRnote)
+                    let loaded = try await loadAsking(data, isRnote: isRnote)
                     unread.value = nil
                     _ = makeSession(engine: loaded.engine, gate: loaded.gate, data: loaded.data)
                 } catch {
-                    report(error)
+                    // Declined by the user needs no alert.
+                    if !(error is CancellationError) { report(error) }
                     close()
                     throw error
                 }
+            }
+        }
+
+        private func loadAsking(_ data: Data, isRnote: Bool) async throws -> LoadedDocument {
+            do {
+                return try await LoadedDocument.loadAsync(data: data, isRnote: isRnote)
+            } catch let error where LoadedDocument.memoryNeeded(error) != nil {
+                let agreed = await withCheckedContinuation { continuation in
+                    ask(
+                        .large(
+                            displayName, memory: LoadedDocument.memoryNeeded(error)!,
+                            open: { continuation.resume(returning: true) },
+                            cancel: { continuation.resume(returning: false) }))
+                }
+                guard agreed else { throw CancellationError() }
+                return try await LoadedDocument.loadAsync(
+                    data: data, isRnote: isRnote, allowLarge: true)
             }
         }
 
@@ -123,7 +141,8 @@
             session.holdWrites(true)
             loading = Task {
                 do {
-                    let loaded = try await LoadedDocument.loadAsync(data: data, isRnote: isRnote)
+                    let loaded = try await LoadedDocument.loadAsync(
+                        data: data, isRnote: isRnote, allowLarge: true)
                     session.discard()
                     install(loaded)
                 } catch {
@@ -144,7 +163,8 @@
 
         /// Take over the content of a draft, as unsaved changes. Never over other unsaved content.
         func recover(_ draft: Draft, asCopy: Bool) async throws {
-            let content = try await LoadedDocument.loadAsync(data: draft.data, isRnote: true)
+            let content = try await LoadedDocument.loadAsync(
+                data: draft.data, isRnote: true, allowLarge: true)
             var disk: Data?
             if !asCopy, let fileURL { disk = await fileData(fileURL) }
             if let session, !session.status.isUnchanged { throw CocoaError(.featureUnsupported) }
@@ -433,7 +453,7 @@
             guard let session, let fileURL, let data = await fileData(fileURL) else { return false }
             do {
                 let loaded = try await LoadedDocument.loadAsync(
-                    data: data, isRnote: fileType != DocumentTypes.xopp)
+                    data: data, isRnote: fileType != DocumentTypes.xopp, allowLarge: true)
                 session.discard()
                 install(loaded)
                 return true
@@ -574,7 +594,7 @@
             let revision = session.contentRevision
             do {
                 let loaded = try await LoadedDocument.loadAsync(
-                    data: data, isRnote: fileType != DocumentTypes.xopp)
+                    data: data, isRnote: fileType != DocumentTypes.xopp, allowLarge: true)
                 await session.settle()
                 if session.contentRevision == revision, !session.isDirty {
                     install(loaded)

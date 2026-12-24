@@ -15,6 +15,9 @@
         nonisolated private let refused = Box(false)
         /// Why the file could not be read.
         nonisolated let readFailure = Box<String?>(nil)
+        /// The memory the file needs, if the user has to agree first.
+        nonisolated let memoryNeeded = Box<String?>(nil)
+        nonisolated let allowLarge = Box(false)
         @MainActor private var checking: Task<Void, Never>?
         /// Asked to show the conflict choice.
         @MainActor var onConflict: (() -> Void)?
@@ -31,10 +34,16 @@
                 readingItemAt: url, options: .withoutChanges, error: &coordinationError
             ) { url in result = Result { try Data(contentsOf: url) } }
             if let coordinationError { throw coordinationError }
+            let data = try result.get()
+            let isRnote = url.pathExtension.lowercased() != "xopp"
+            let large = allowLarge.value
             do {
-                loaded.value = try LoadedDocument.load(
-                    data: try result.get(), isRnote: url.pathExtension.lowercased() != "xopp")
+                loaded.value = try blocking {
+                    try await LoadedDocument.loadAsync(
+                        data: data, isRnote: isRnote, allowLarge: large)
+                }
             } catch {
+                memoryNeeded.value = LoadedDocument.memoryNeeded(error)
                 readFailure.value = [
                     error.localizedDescription, (error as NSError).localizedRecoverySuggestion,
                 ].compactMap { $0 }.joined(separator: " ")
@@ -62,7 +71,8 @@
 
         /// Take over the content of a draft, as unsaved changes. Never over other unsaved content.
         @MainActor func recover(_ draft: Draft) async throws {
-            let content = try await LoadedDocument.loadAsync(data: draft.data, isRnote: true)
+            let content = try await LoadedDocument.loadAsync(
+                data: draft.data, isRnote: true, allowLarge: true)
             let disk = await fileData(fileURL)
             if let session, !session.status.isUnchanged { throw CocoaError(.featureUnsupported) }
             adopt(
@@ -263,7 +273,8 @@
 
         @MainActor private func read(_ data: Data) async throws -> LoadedDocument {
             try await LoadedDocument.loadAsync(
-                data: data, isRnote: fileURL.pathExtension.lowercased() != "xopp")
+                data: data, isRnote: fileURL.pathExtension.lowercased() != "xopp",
+                allowLarge: true)
         }
 
         @MainActor private func install(_ content: LoadedDocument) {

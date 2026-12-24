@@ -211,6 +211,13 @@ test_errors() {
     run "hash g; open g/bad.rnote; hash g"
     check "malformed file gives an error" has 'failed open'
     check "and is left as it was" [ "$(grep -c "$(hash_of bad.rnote)" "$out")" -eq 2 ]
+    # Zeros: a small file which decompresses to 6 GB.
+    head -c 6000000000 /dev/zero | gzip -1 >"$work/large.rnote"
+    put "$work/large.rnote" g/large.rnote
+    rm "$work/large.rnote"
+    run "hash g; open g/large.rnote; prompt; click Cancel; hash g"
+    check "a document needing much memory asks first" has '^@ prompt Open .*anyway'
+    check "and Cancel leaves it as it was" [ "$(grep -c "$(hash_of large.rnote)" "$out")" -eq 2 ]
     run "mkdir g/ro; new; draw 1; saveAs g/ro/x.rnote; readonly g/ro 1; draw 1; save; sleep 5; drafts; strokes g/ro/x.rnote; readonly g/ro 0"
     check "unwritable folder: save fails" has 'strokes x.rnote 1$'
     check "and the draft has both strokes" has 'drafts \[.*:2'

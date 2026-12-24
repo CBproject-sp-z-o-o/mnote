@@ -14,14 +14,26 @@ nonisolated struct LoadedDocument: Sendable {
     let gate: SaveGate
     let data: Data
 
-    /// Parses off the calling actor.
-    @concurrent static func loadAsync(data: Data, isRnote: Bool) async throws -> LoadedDocument {
+    /// Parses off the calling actor. A document needing much memory throws `TooLarge`, unless
+    /// the user has agreed (`allowLarge`): see `memoryNeeded`.
+    @concurrent static func loadAsync(
+        data: Data, isRnote: Bool, allowLarge: Bool = false
+    ) async throws -> LoadedDocument {
         do {
-            let engine = try await EngineDocument.open(data: data, kind: isRnote ? .rnote : .xopp)
+            let engine = try await EngineDocument.open(
+                data: data, kind: isRnote ? .rnote : .xopp, allowLarge: allowLarge)
             return LoadedDocument(engine: engine, data: data, isRnote: isRnote)
+        } catch let error as MnoteError where memoryNeeded(error) != nil {
+            throw error
         } catch {
             throw unreadable(error)
         }
+    }
+
+    /// "about 5 GB", if opening failed only for the memory it needs.
+    static func memoryNeeded(_ error: any Error) -> String? {
+        guard case MnoteError.TooLarge(_, let bytes) = error else { return nil }
+        return "about " + Int64(clamping: bytes).formatted(.byteCount(style: .memory))
     }
 
     private init(engine: EngineDocument, data: Data, isRnote: Bool) {
@@ -39,7 +51,9 @@ nonisolated struct LoadedDocument: Sendable {
     static func load(data: Data, isRnote: Bool) throws -> LoadedDocument {
         do {
             let engine = try blocking {
-                try await EngineDocument.open(data: data, kind: isRnote ? .rnote : .xopp)
+                // Only for content which was open already.
+                try await EngineDocument.open(
+                    data: data, kind: isRnote ? .rnote : .xopp, allowLarge: true)
             }
             return LoadedDocument(engine: engine, data: data, isRnote: isRnote)
         } catch {

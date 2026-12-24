@@ -151,10 +151,24 @@
         }
 
         @discardableResult
-        func show(_ url: URL, recovering draft: Draft? = nil) async throws -> MnoteUIDocument {
+        func show(
+            _ url: URL, recovering draft: Draft? = nil, allowLarge: Bool = false
+        ) async throws -> MnoteUIDocument {
             await closeCurrent()
             let new = MnoteUIDocument(fileURL: url)
+            new.allowLarge.value = allowLarge
             guard await new.open() else {
+                if let memory = new.memoryNeeded.value {
+                    ask(
+                        .large(
+                            url.deletingPathExtension().lastPathComponent, memory: memory,
+                            open: {
+                                self.perform {
+                                    try await self.show(url, recovering: draft, allowLarge: true)
+                                }
+                            }, cancel: {}))
+                    throw CancellationError()
+                }
                 let alert = UIAlertController(
                     title: "The document could not be opened",
                     message: new.readFailure.value ?? "Nothing was changed.",
@@ -330,7 +344,9 @@
 
         private func perform(_ body: @escaping () async throws -> Void) {
             Task {
-                do { try await body() } catch {
+                do { try await body() } catch is CancellationError {
+                    // A question was asked instead.
+                } catch {
                     #if DEBUG
                         Testing.lastError = error.localizedDescription
                     #endif
