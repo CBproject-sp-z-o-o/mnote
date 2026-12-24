@@ -36,5 +36,9 @@ pub use shapeable::Shapeable;
 fn hitbox_elems_for_shape_len(len: f64) -> i32 {
     const MAX_HITBOX_DIAGONAL: f64 = 15.0;
 
-    ((len / MAX_HITBOX_DIAGONAL).ceil() as i32).max(1)
+    // A file can hold absurdly long shapes. Their hitboxes get coarser instead of using up
+    // the memory.
+    const MAX_HITBOX_ELEMS: i32 = 4096;
+
+    ((len / MAX_HITBOX_DIAGONAL).ceil() as i32).clamp(1, MAX_HITBOX_ELEMS)
 }

@@ -343,7 +343,12 @@ impl FrameData {
         let mut raster_data = Vec::new();
         let mut rasters = Vec::new();
 
-        for item in presentation.overlay.drain(..) {
+        // The C interface has no groups yet, their items go out one by one.
+        let overlay = presentation.overlay.drain(..).flat_map(|item| match item {
+            DisplayItem::Group(group) => group.flattened().collect::<Vec<_>>(),
+            item => vec![item],
+        });
+        for item in overlay {
             let mut out = MnoteOverlayItem::default();
             let mut set_path = |out: &mut MnoteOverlayItem, p: kurbo::BezPath| {
                 out.path_start = path.len();
@@ -390,6 +395,7 @@ impl FrameData {
                     set_path(&mut out, p);
                 }
                 DisplayItem::ClipPop => out.kind = MnoteOverlayKind::ClipPop as u32,
+                DisplayItem::Group(_) => continue,
                 DisplayItem::Raster(r) => {
                     out.kind = MnoteOverlayKind::Raster as u32;
                     out.raster = rasters.len();

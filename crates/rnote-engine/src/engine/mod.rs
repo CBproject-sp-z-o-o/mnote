@@ -3,6 +3,7 @@ pub mod animation;
 pub mod config;
 pub mod export;
 pub mod import;
+mod pages;
 pub mod presentation;
 pub mod rendering;
 pub mod snapshot;
@@ -34,7 +35,6 @@ use futures::channel::{mpsc, oneshot};
 use p2d::bounding_volume::{Aabb, BoundingVolume};
 use p2d::math::Vector2;
 use rnote_compose::eventresult::EventPropagation;
-use rnote_compose::ext::AabbExt;
 use rnote_compose::penevent::{PenEvent, ShortcutKey};
 use rnote_compose::{Color, SplitOrder};
 use serde::{Deserialize, Serialize};
@@ -332,7 +332,7 @@ impl Engine {
     pub fn load_snapshot(&mut self, snapshot: EngineSnapshot) -> WidgetFlags {
         self.document = snapshot.document.extract_snapshot_data();
         self.camera = snapshot.camera.extract_snapshot_data();
-        let mut widget_flags = self.store.import_from_snapshot(&snapshot)
+        let mut widget_flags = self.store.import_from_snapshot(snapshot)
             | self.doc_resize_autoexpand()
             | self.current_pen_update_state()
             | self.background_rendering_regenerate()
@@ -579,25 +579,17 @@ impl Engine {
     }
 
     /// Generate bounds for each page on the document which contains content.
+    ///
+    /// Returns at most [rnote_compose::ext::SPLIT_ALIGNED_MAX] pages.
     pub fn pages_bounds_w_content(&self, split_order: SplitOrder) -> Vec<Aabb> {
-        let doc_bounds = self.document.bounds();
         let keys = self.store.stroke_keys_as_rendered();
-
-        let strokes_bounds = self.store.strokes_bounds(&keys);
-
-        let pages_bounds = doc_bounds
-            .split_extended_origin_aligned(self.document.config.format.size(), split_order)
-            .into_iter()
-            .filter(|page_bounds| {
-                // Filter the pages out that don't intersect with any stroke
-                strokes_bounds.iter().any(|stroke_bounds| {
-                    stroke_bounds.intersects_w_tolerance(
-                        page_bounds,
-                        Self::STROKE_BOUNDS_INTERSECTION_TOLERANCE,
-                    )
-                })
-            })
-            .collect::<Vec<Aabb>>();
+        let pages_bounds = pages::pages_with_content(
+            self.document.bounds(),
+            self.document.config.format.size(),
+            &self.store.strokes_bounds(&keys),
+            Self::STROKE_BOUNDS_INTERSECTION_TOLERANCE,
+            split_order,
+        );
 
         if pages_bounds.is_empty() {
             // If no page has content, return the origin page

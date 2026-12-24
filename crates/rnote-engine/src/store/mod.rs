@@ -19,17 +19,33 @@ use crate::Document;
 use crate::WidgetFlags;
 use crate::document::Layout;
 use crate::engine::EngineSnapshot;
-use crate::strokes::Stroke;
+use crate::strokes::{Content, Stroke};
+use p2d::bounding_volume::Aabb;
+use rayon::iter::{IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use rnote_compose::shapes::Shapeable;
 use serde::{Deserialize, Serialize};
 use slotmap::{SecondaryMap, SlotMap};
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 use tracing::debug;
 
 slotmap::new_key_type! {
     pub struct StrokeKey;
+}
+
+/// The threads for work that the engine waits for.
+///
+/// Not the global pool: that one renders strokes, and work handed to it waits until the queued
+/// renderings are done.
+pub(crate) fn edit_pool() -> &'static rayon::ThreadPool {
+    static POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|i| format!("rnote-edit-{i}"))
+            .build()
+            .expect("starting the edit threads failed")
+    });
+    &POOL
 }
 
 /// The document geometry, as far as undo restores it.
@@ -127,6 +143,9 @@ pub struct StrokeStore {
     /// Needs to be updated with `update_with_key()` when strokes changed their geometry or position!
     #[serde(skip)]
     key_tree: KeyTree,
+    /// See [Self::geometry_revision].
+    #[serde(skip)]
+    geometry_revision: u64,
 }
 
 impl Default for StrokeStore {
@@ -145,6 +164,7 @@ impl Default for StrokeStore {
             key_tree: KeyTree::default(),
 
             chrono_counter: 0,
+            geometry_revision: 0,
         }
     }
 }
@@ -156,30 +176,60 @@ impl StrokeStore {
     /// Import from a engine snapshot. A loaded strokes store should always be imported with this method.
     ///
     /// The store then needs to update its rendering.
-    pub(crate) fn import_from_snapshot(&mut self, snapshot: &EngineSnapshot) -> WidgetFlags {
+    pub(crate) fn import_from_snapshot(&mut self, snapshot: EngineSnapshot) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
 
         widget_flags |= self.clear();
-        self.stroke_components = Arc::clone(&snapshot.stroke_components);
-        self.chrono_components = Arc::clone(&snapshot.chrono_components);
+        self.geometry_revision += 1;
+        self.stroke_components = snapshot.stroke_components;
+        self.chrono_components = snapshot.chrono_components;
         self.chrono_counter = snapshot.chrono_counter;
 
-        self.update_geometry_for_strokes(&self.keys_unordered());
+        // All geometries in parallel, then the tree in one go.
+        let mut strokes: Vec<(StrokeKey, &mut Arc<Stroke>)> =
+            Arc::make_mut(&mut self.stroke_components)
+                .iter_mut()
+                .collect();
+        let tree_objects = edit_pool().install(|| {
+            strokes
+                .par_iter_mut()
+                .map(|(key, stroke)| {
+                    let stroke = Arc::make_mut(stroke);
+                    stroke.update_geometry();
+                    (*key, stroke.bounds())
+                })
+                .collect()
+        });
+        self.key_tree.rebuild_from_vec(tree_objects);
+
         self.rebuild_selection_components_slotmap();
         self.rebuild_trash_components_slotmap();
         self.rebuild_render_components_slotmap();
-        self.rebuild_rtree();
         widget_flags |= self.clear_history(self.create_history_entry());
         widget_flags
     }
 
     /// Rebuild the rtree with the current stored strokes keys and bounds.
-    fn rebuild_rtree(&mut self) {
-        let tree_objects = self
+    ///
+    /// Bounds are only computed for the strokes that are not the same as in `previous`.
+    fn rebuild_rtree(&mut self, previous: &SlotMap<StrokeKey, Arc<Stroke>>) {
+        let strokes: Vec<(StrokeKey, &Arc<Stroke>, Option<Aabb>)> = self
             .stroke_components
             .iter()
-            .map(|(key, stroke)| (key, stroke.bounds()))
+            .map(|(key, stroke)| {
+                let kept = previous
+                    .get(key)
+                    .filter(|previous| Arc::ptr_eq(previous, stroke))
+                    .and_then(|_| self.key_tree.bounds_of(key));
+                (key, stroke, kept)
+            })
             .collect();
+        let tree_objects = edit_pool().install(|| {
+            strokes
+                .into_par_iter()
+                .map(|(key, stroke, kept)| (key, kept.unwrap_or_else(|| stroke.bounds())))
+                .collect()
+        });
         self.key_tree.rebuild_from_vec(tree_objects);
     }
 
@@ -246,21 +296,32 @@ impl StrokeStore {
 
     /// Import the given history entry and replaces the current state with it.
     fn import_history_entry(&mut self, history_entry: HistoryEntry) {
-        self.stroke_components = Arc::clone(&history_entry.stroke_components);
+        self.geometry_revision += 1;
+        let previous = std::mem::replace(
+            &mut self.stroke_components,
+            Arc::clone(&history_entry.stroke_components),
+        );
         self.trash_components = Arc::clone(&history_entry.trash_components);
         self.chrono_components = Arc::clone(&history_entry.chrono_components);
         self.chrono_counter = history_entry.chrono_counter;
 
         // Since we don't store the rtree in the history, we need to rebuild it.
-        self.rebuild_rtree();
+        self.rebuild_rtree(&previous);
         self.rebuild_selection_components_slotmap();
         // Rebuild but retain the render components for the strokes that are found in the history entry.
         // This ensures that we are able to continue displaying the strokes after undo/redo while they are rerendered.
         self.rebuild_retain_valid_keys_render_components();
 
-        // Trashed ones too, they may come back.
-        for render_comp in self.render_components.values_mut() {
-            render_comp.set_dirty();
+        // The renderings of strokes that did not change stay good. Trashed ones too, they may
+        // come back.
+        for (key, render_comp) in self.render_components.iter_mut() {
+            let unchanged = match (previous.get(key), self.stroke_components.get(key)) {
+                (Some(previous), Some(stroke)) => Arc::ptr_eq(previous, stroke),
+                _ => false,
+            };
+            if !unchanged {
+                render_comp.set_dirty();
+            }
         }
     }
 
@@ -385,10 +446,17 @@ impl StrokeStore {
         layer: Option<StrokeLayer>,
     ) -> StrokeKey {
         let bounds = stroke.bounds();
+        let key = self.insert_stroke_unindexed(stroke, layer);
+        self.key_tree.insert_with_key(key, bounds);
+        key
+    }
+
+    /// [Self::insert_stroke] without the R-tree. Call [Self::index_strokes] with the keys after
+    /// inserting many strokes.
+    fn insert_stroke_unindexed(&mut self, stroke: Stroke, layer: Option<StrokeLayer>) -> StrokeKey {
         let layer = layer.unwrap_or_else(|| stroke.extract_default_layer());
 
         let key = Arc::make_mut(&mut self.stroke_components).insert(Arc::new(stroke));
-        self.key_tree.insert_with_key(key, bounds);
         self.chrono_counter += 1;
 
         Arc::make_mut(&mut self.trash_components).insert(key, Arc::new(TrashComponent::default()));
@@ -402,6 +470,21 @@ impl StrokeStore {
             .insert(key, RenderComponent::default());
 
         key
+    }
+
+    /// Put the bounds of strokes into the R-tree.
+    fn index_strokes(&mut self, keys: &[StrokeKey]) {
+        let strokes: Vec<(StrokeKey, &Arc<Stroke>)> = keys
+            .iter()
+            .filter_map(|&key| Some((key, self.stroke_components.get(key)?)))
+            .collect();
+        let bounds = edit_pool().install(|| {
+            strokes
+                .into_par_iter()
+                .map(|(key, stroke)| (key, stroke.bounds()))
+                .collect()
+        });
+        self.key_tree.update_with_keys(bounds);
     }
 
     /// Permanently remove a stroke with the given key from the store.
@@ -486,13 +569,12 @@ mod tests {
             .store
             .rotate_strokes(&keys, 0.7, Vector2::new(50.0, 50.0));
         assert_tree_is_exact(&engine, "rotate");
-        engine.store.scale_strokes(&keys, Vector2::new(2.0, 0.5));
+        engine.store.scale_strokes_with_pivot(
+            &keys,
+            Vector2::new(2.0, 0.5),
+            Vector2::new(9.0, 9.0),
+        );
         assert_tree_is_exact(&engine, "scale");
-        engine
-            .store
-            .set_stroke_pos(keys[0], Vector2::new(20.0, 30.0));
-        assert_tree_is_exact(&engine, "set position");
-
         let _ = engine.change_selection_stroke_colors(Color::WHITE);
         let _ = engine.invert_selection_colors();
         assert_tree_is_exact(&engine, "colors");
@@ -526,5 +608,84 @@ mod tests {
         assert_tree_is_exact(&engine, "undo");
         let _ = engine.redo(Instant::now());
         assert_tree_is_exact(&engine, "redo");
+    }
+
+    #[test]
+    fn tree_bounds_follow_random_edits() {
+        let mut engine = Engine::default();
+        let _rx = engine.take_engine_tasks_rx().unwrap();
+        let _ = engine.camera_set_size(Vector2::new(1000.0, 1000.0));
+        let strokes = (0..300)
+            .map(|i| (line(10.0 + 3.0 * i as f64), None))
+            .collect();
+        let _ = engine.import_generated_content(strokes, false);
+
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut random = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+
+        for step in 0..600 {
+            let mut keys = engine.store.stroke_keys_unordered();
+            // A few, or most of them, to take both ways of updating the tree.
+            let keep = [1, 5, 100, 1000][random(4)];
+            while keys.len() > keep {
+                keys.swap_remove(random(keys.len()));
+            }
+            let point = Vector2::new(random(400) as f64, random(900) as f64);
+            let erased = p2d::bounding_volume::Aabb::from_half_extents(point, Vector2::splat(6.0));
+            let viewport = engine.camera.viewport();
+
+            let op = random(13);
+            match op {
+                0 => engine.store.translate_strokes(&keys, point * 0.1),
+                1 => engine.store.rotate_strokes(&keys, 0.3, point),
+                2 => engine
+                    .store
+                    .scale_strokes_with_pivot(&keys, Vector2::new(1.1, 0.9), point),
+                3 => {
+                    engine.store.set_selected_keys(&keys, true);
+                    let _ = engine.duplicate_selection();
+                    let _ = engine.deselect_all_strokes();
+                }
+                4 => {
+                    let content = engine
+                        .store
+                        .fetch_stroke_content(&keys[..keys.len().min(20)]);
+                    let _ = engine.insert_stroke_content(
+                        content,
+                        point,
+                        ImageSizeOption::RespectOriginalSize,
+                    );
+                }
+                5 => {
+                    let _ = engine.store.split_colliding_strokes(erased, viewport);
+                }
+                6 => {
+                    let _ = engine.store.trash_colliding_strokes(erased, viewport);
+                }
+                7 => engine.store.set_trashed_keys(&keys, true),
+                8 => engine.store.update_geometry_for_strokes(&keys),
+                9 => {
+                    let _ = engine.store.insert_stroke(line(point.y), None);
+                }
+                10 => {
+                    let _ = engine.undo(Instant::now());
+                }
+                11 => {
+                    let _ = engine.redo(Instant::now());
+                }
+                _ => {
+                    let _ = engine.store.change_stroke_colors(&keys, Color::WHITE);
+                }
+            }
+            if random(3) == 0 {
+                let _ = engine.record(Instant::now());
+            }
+            assert_tree_is_exact(&engine, &format!("step {step}, operation {op}"));
+        }
     }
 }

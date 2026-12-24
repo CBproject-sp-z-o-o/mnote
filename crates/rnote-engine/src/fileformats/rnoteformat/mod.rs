@@ -6,6 +6,7 @@
 //! Then [TryFrom] can be implemented to allow conversions and chaining from older to newer versions.
 
 // Modules
+mod current;
 pub(crate) mod maj0min13;
 pub(crate) mod maj0min15;
 pub(crate) mod maj0min5patch8;
@@ -22,6 +23,7 @@ use self::maj0min13::RnoteFileMaj0Min13;
 use self::maj0min15::RnoteFileMaj0Min15;
 
 use super::{FileFormatLoader, FileFormatSaver};
+use crate::engine::EngineSnapshot;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -88,77 +90,92 @@ impl RnoteFile {
     pub const SEMVER: &'static str = crate::utils::crate_version();
 }
 
+/// Loads the engine snapshot of a `.rnote` file.
+///
+/// Files of the current version are read straight into the engine types, the strokes in parallel.
+/// Everything else goes through JSON values, where older versions are converted.
+pub(crate) fn load_engine_snapshot(bytes: &[u8]) -> anyhow::Result<EngineSnapshot> {
+    let json = decompress_from_gzip(bytes).context("decompressing bytes failed.")?;
+    if let Some(snapshot) = current::parse(&json) {
+        return Ok(snapshot);
+    }
+    let rnote_file = load_from_json(&json).context("loading RnoteFile from bytes failed.")?;
+    Ok(ijson::from_value(&rnote_file.engine_snapshot)?)
+}
+
+fn load_from_json(json: &[u8]) -> anyhow::Result<RnoteFile> {
+    let wrapper = serde_json::from_slice::<RnotefileWrapper>(json)
+        .context("deserializing RnotefileWrapper from bytes failed.")?;
+    debug!("loading rnote file v'{}'", wrapper.version);
+
+    // Conversions for older file format versions happen here
+    if semver::VersionReq::parse(">=0.15.0")
+        .unwrap()
+        .matches(&wrapper.version)
+    {
+        ijson::from_value::<RnoteFileMaj0Min15>(&wrapper.data)
+            .context("deserializing RnoteFileMaj0Min15 failed.")
+    } else if semver::VersionReq::parse(">=0.13.0")
+        .unwrap()
+        .matches(&wrapper.version)
+    {
+        ijson::from_value::<RnoteFileMaj0Min13>(&wrapper.data)
+            .context("deserializing RnoteFileMaj0Min13 failed.")
+            .and_then(RnoteFileMaj0Min15::try_from)
+            .context("converting RnoteFileMaj0Min13 to newest file version failed.")
+    } else if semver::VersionReq::parse(">=0.9.0")
+        .unwrap()
+        .matches(&wrapper.version)
+    {
+        ijson::from_value::<RnoteFileMaj0Min9>(&wrapper.data)
+            .context("deserializing RnoteFileMaj0Min9 failed.")
+            .and_then(RnoteFileMaj0Min13::try_from)
+            .and_then(RnoteFileMaj0Min15::try_from)
+            .context("converting RnoteFileMaj0Min9 to newest file version failed.")
+    } else if semver::VersionReq::parse(">=0.5.10")
+        .unwrap()
+        .matches(&wrapper.version)
+    {
+        ijson::from_value::<RnoteFileMaj0Min6>(&wrapper.data)
+            .context("deserializing RnoteFileMaj0Min6 failed.")
+            .and_then(RnoteFileMaj0Min9::try_from)
+            .and_then(RnoteFileMaj0Min13::try_from)
+            .and_then(RnoteFileMaj0Min15::try_from)
+            .context("converting RnoteFileMaj0Min6 to newest file version failed.")
+    } else if semver::VersionReq::parse(">=0.5.9")
+        .unwrap()
+        .matches(&wrapper.version)
+    {
+        ijson::from_value::<RnoteFileMaj0Min5Patch9>(&wrapper.data)
+            .context("deserializing RnoteFileMaj0Min5Patch9 failed.")
+            .and_then(RnoteFileMaj0Min6::try_from)
+            .and_then(RnoteFileMaj0Min9::try_from)
+            .and_then(RnoteFileMaj0Min13::try_from)
+            .and_then(RnoteFileMaj0Min15::try_from)
+            .context("converting RnoteFileMaj0Min5Patch9 to newest file version failed.")
+    } else if semver::VersionReq::parse(">=0.5.0")
+        .unwrap()
+        .matches(&wrapper.version)
+    {
+        ijson::from_value::<RnoteFileMaj0Min5Patch8>(&wrapper.data)
+            .context("deserializing RnoteFileMaj0Min5Patch8 failed")
+            .and_then(RnoteFileMaj0Min5Patch9::try_from)
+            .and_then(RnoteFileMaj0Min6::try_from)
+            .and_then(RnoteFileMaj0Min9::try_from)
+            .and_then(RnoteFileMaj0Min13::try_from)
+            .and_then(RnoteFileMaj0Min15::try_from)
+            .context("converting RnoteFileMaj0Min5Patch8 to newest file version failed.")
+    } else {
+        Err(anyhow::anyhow!(
+            "failed to load rnote file from bytes, unsupported version: {}.",
+            wrapper.version
+        ))
+    }
+}
+
 impl FileFormatLoader for RnoteFile {
     fn load_from_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
-        let wrapper = serde_json::from_slice::<RnotefileWrapper>(
-            &decompress_from_gzip(bytes).context("decompressing bytes failed.")?,
-        )
-        .context("deserializing RnotefileWrapper from bytes failed.")?;
-        debug!("loading rnote file v'{}'", wrapper.version);
-
-        // Conversions for older file format versions happen here
-        if semver::VersionReq::parse(">=0.15.0")
-            .unwrap()
-            .matches(&wrapper.version)
-        {
-            ijson::from_value::<RnoteFileMaj0Min15>(&wrapper.data)
-                .context("deserializing RnoteFileMaj0Min15 failed.")
-        } else if semver::VersionReq::parse(">=0.13.0")
-            .unwrap()
-            .matches(&wrapper.version)
-        {
-            ijson::from_value::<RnoteFileMaj0Min13>(&wrapper.data)
-                .context("deserializing RnoteFileMaj0Min13 failed.")
-                .and_then(RnoteFileMaj0Min15::try_from)
-                .context("converting RnoteFileMaj0Min13 to newest file version failed.")
-        } else if semver::VersionReq::parse(">=0.9.0")
-            .unwrap()
-            .matches(&wrapper.version)
-        {
-            ijson::from_value::<RnoteFileMaj0Min9>(&wrapper.data)
-                .context("deserializing RnoteFileMaj0Min9 failed.")
-                .and_then(RnoteFileMaj0Min13::try_from)
-                .and_then(RnoteFileMaj0Min15::try_from)
-                .context("converting RnoteFileMaj0Min9 to newest file version failed.")
-        } else if semver::VersionReq::parse(">=0.5.10")
-            .unwrap()
-            .matches(&wrapper.version)
-        {
-            ijson::from_value::<RnoteFileMaj0Min6>(&wrapper.data)
-                .context("deserializing RnoteFileMaj0Min6 failed.")
-                .and_then(RnoteFileMaj0Min9::try_from)
-                .and_then(RnoteFileMaj0Min13::try_from)
-                .and_then(RnoteFileMaj0Min15::try_from)
-                .context("converting RnoteFileMaj0Min6 to newest file version failed.")
-        } else if semver::VersionReq::parse(">=0.5.9")
-            .unwrap()
-            .matches(&wrapper.version)
-        {
-            ijson::from_value::<RnoteFileMaj0Min5Patch9>(&wrapper.data)
-                .context("deserializing RnoteFileMaj0Min5Patch9 failed.")
-                .and_then(RnoteFileMaj0Min6::try_from)
-                .and_then(RnoteFileMaj0Min9::try_from)
-                .and_then(RnoteFileMaj0Min13::try_from)
-                .and_then(RnoteFileMaj0Min15::try_from)
-                .context("converting RnoteFileMaj0Min5Patch9 to newest file version failed.")
-        } else if semver::VersionReq::parse(">=0.5.0")
-            .unwrap()
-            .matches(&wrapper.version)
-        {
-            ijson::from_value::<RnoteFileMaj0Min5Patch8>(&wrapper.data)
-                .context("deserializing RnoteFileMaj0Min5Patch8 failed")
-                .and_then(RnoteFileMaj0Min5Patch9::try_from)
-                .and_then(RnoteFileMaj0Min6::try_from)
-                .and_then(RnoteFileMaj0Min9::try_from)
-                .and_then(RnoteFileMaj0Min13::try_from)
-                .and_then(RnoteFileMaj0Min15::try_from)
-                .context("converting RnoteFileMaj0Min5Patch8 to newest file version failed.")
-        } else {
-            Err(anyhow::anyhow!(
-                "failed to load rnote file from bytes, unsupported version: {}.",
-                wrapper.version
-            ))
-        }
+        load_from_json(&decompress_from_gzip(bytes).context("decompressing bytes failed.")?)
     }
 }
 

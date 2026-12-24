@@ -230,7 +230,13 @@ impl Selector {
                             > Self::TRANSLATE_OFFSET_THRESHOLD / engine_view.camera.total_zoom()
                         {
                             // move selection
+                            let before = engine_view.store.geometry_revision();
                             engine_view.store.translate_strokes(selection, offset);
+                            self.highlight.transformed(
+                                engine_view.store,
+                                before,
+                                kurbo::Affine::translate(offset.to_kurbo_vec()),
+                            );
                             engine_view
                                 .store
                                 .translate_strokes_images(selection, offset);
@@ -264,10 +270,19 @@ impl Selector {
                         let angle_delta = new_rotation_angle - *current_rotation_angle;
 
                         if angle_delta.abs() > Self::ROTATE_ANGLE_THRESHOLD {
+                            let before = engine_view.store.geometry_revision();
                             engine_view.store.rotate_strokes(
                                 selection,
                                 angle_delta,
                                 *rotation_center,
+                            );
+                            self.highlight.transformed(
+                                engine_view.store,
+                                before,
+                                kurbo::Affine::rotate_about(
+                                    angle_delta,
+                                    rotation_center.to_kurbo_point(),
+                                ),
                             );
                             engine_view.store.rotate_strokes_images(
                                 selection,
@@ -343,9 +358,17 @@ impl Selector {
                             / selection_bounds.extents();
 
                         // resize strokes
+                        let before = engine_view.store.geometry_revision();
                         engine_view
                             .store
                             .scale_strokes_with_pivot(selection, scale, pivot);
+                        self.highlight.transformed(
+                            engine_view.store,
+                            before,
+                            kurbo::Affine::translate(pivot.to_kurbo_vec())
+                                * kurbo::Affine::scale_non_uniform(scale[0], scale[1])
+                                * kurbo::Affine::translate(-pivot.to_kurbo_vec()),
+                        );
                         engine_view
                             .store
                             .scale_strokes_images_with_pivot(selection, scale, pivot);
@@ -380,7 +403,9 @@ impl Selector {
                                 )
                                 .copied()
                                 .collect();
-                            engine_view.store.regenerate_rendering_for_strokes(
+                            // In tasks, the stretched images are shown meanwhile.
+                            engine_view.store.regenerate_rendering_for_strokes_threaded(
+                                engine_view.tasks_tx.clone(),
                                 &selection_in_viewport,
                                 engine_view.camera.viewport(),
                                 engine_view.camera.image_scale(),
@@ -501,7 +526,17 @@ impl Selector {
                     ModifyState::Translate { .. }
                     | ModifyState::Rotate { .. }
                     | ModifyState::Resize { .. } => {
+                        let before = engine_view.store.geometry_revision();
                         engine_view.store.update_geometry_for_strokes(selection);
+                        // The shapes are where the highlight already is. Only resizing changes
+                        // the widths of its outlines, so it is recorded anew then.
+                        if !matches!(modify_state, ModifyState::Resize { .. }) {
+                            self.highlight.transformed(
+                                engine_view.store,
+                                before,
+                                kurbo::Affine::IDENTITY,
+                            );
+                        }
                         widget_flags |= engine_view
                             .document
                             .resize_autoexpand(engine_view.store, engine_view.camera);

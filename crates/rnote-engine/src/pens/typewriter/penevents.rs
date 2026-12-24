@@ -1303,6 +1303,8 @@ impl Typewriter {
     }
 
     pub fn select_closest_word(&mut self, engine_view: &mut EngineViewMut) {
+        self.revalidate(engine_view.store);
+
         match &mut self.state {
             TypewriterState::Modifying {
                 modify_state,
@@ -1333,6 +1335,8 @@ impl Typewriter {
     }
 
     pub fn select_closest_line(&mut self, engine_view: &mut EngineViewMut) {
+        self.revalidate(engine_view.store);
+
         match &mut self.state {
             TypewriterState::Modifying {
                 modify_state,
