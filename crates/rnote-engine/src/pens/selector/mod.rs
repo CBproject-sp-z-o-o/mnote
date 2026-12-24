@@ -151,6 +151,28 @@ pub struct Selector {
     pub(super) drag: Option<Drag>,
 }
 
+/// The selector without its caches, to discard pen input.
+pub(crate) struct SelectorCheckpoint {
+    state: SelectorState,
+    pos: Option<Vector2>,
+}
+
+impl Selector {
+    pub(crate) fn checkpoint(&self) -> SelectorCheckpoint {
+        SelectorCheckpoint {
+            state: self.state.clone(),
+            pos: self.pos,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, checkpoint: SelectorCheckpoint) {
+        self.state = checkpoint.state;
+        self.pos = checkpoint.pos;
+        self.drag = None;
+        self.highlight = Default::default();
+    }
+}
+
 impl Default for Selector {
     fn default() -> Self {
         Self {

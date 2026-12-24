@@ -99,6 +99,11 @@ impl Camera {
         self
     }
 
+    /// Set the offset without clamping it to the document.
+    pub(crate) fn restore_offset(&mut self, offset: Vector2) {
+        self.offset = offset;
+    }
+
     /// The current viewport offset in surface coordinate space.
     pub fn offset(&self) -> Vector2 {
         self.offset

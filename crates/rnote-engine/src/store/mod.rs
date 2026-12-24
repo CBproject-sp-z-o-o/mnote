@@ -146,6 +146,17 @@ pub struct StrokeStore {
     /// See [Self::geometry_revision].
     #[serde(skip)]
     geometry_revision: u64,
+    /// Changes whenever the history does.
+    #[serde(skip)]
+    history_revision: u64,
+}
+
+/// The state of the store at the start of a pen input, to discard it.
+#[derive(Debug, Clone)]
+pub(crate) struct StoreCheckpoint {
+    state: HistoryEntry,
+    selection_components: Arc<SecondaryMap<StrokeKey, Arc<SelectionComponent>>>,
+    history_revision: u64,
 }
 
 impl Default for StrokeStore {
@@ -165,6 +176,7 @@ impl Default for StrokeStore {
 
             chrono_counter: 0,
             geometry_revision: 0,
+            history_revision: 0,
         }
     }
 }
@@ -254,6 +266,32 @@ impl StrokeStore {
         }
     }
 
+    pub(crate) fn checkpoint(&self) -> StoreCheckpoint {
+        StoreCheckpoint {
+            state: self.create_history_entry(),
+            selection_components: Arc::clone(&self.selection_components),
+            history_revision: self.history_revision,
+        }
+    }
+
+    /// Whether the history is still the one the checkpoint was taken with.
+    pub(crate) fn checkpoint_is_current(&self, checkpoint: &StoreCheckpoint) -> bool {
+        self.history_revision == checkpoint.history_revision
+    }
+
+    /// Go back to the checkpoint without touching the history. Returns whether anything changed.
+    pub(crate) fn restore_checkpoint(&mut self, checkpoint: StoreCheckpoint) -> bool {
+        let strokes_changed = !self.eq_w_history_entry(&checkpoint.state);
+        if strokes_changed {
+            self.import_history_entry(checkpoint.state);
+        }
+        let selection_changed =
+            !Arc::ptr_eq(&self.selection_components, &checkpoint.selection_components);
+        self.selection_components = checkpoint.selection_components;
+
+        strokes_changed || selection_changed
+    }
+
     /// Remember the document geometry of the live history entry. Call before changing it.
     pub(crate) fn stamp_geometry(&mut self, document: &Document) {
         self.history[self.live_index].document_geometry = Some(document.into());
@@ -282,6 +320,7 @@ impl StrokeStore {
     }
 
     fn push_history_entry(&mut self, entry: HistoryEntry) {
+        self.history_revision += 1;
         // as soon as the current state is recorded, remove the future
         self.history.truncate(self.live_index + 1);
 
@@ -364,6 +403,7 @@ impl StrokeStore {
             let mut current = self.create_history_entry();
             current.document_geometry = self.history[self.live_index].document_geometry;
             self.history[self.live_index] = current;
+            self.history_revision += 1;
         } else {
             debug!("State has not changed, no need to update history with current state.");
         }
@@ -387,6 +427,7 @@ impl StrokeStore {
         let prev = self.history[self.live_index - 1].clone();
         self.import_history_entry(prev);
         self.live_index -= 1;
+        self.history_revision += 1;
 
         widget_flags.hide_undo = Some(!self.can_undo());
         widget_flags.hide_redo = Some(!self.can_redo());
@@ -408,6 +449,7 @@ impl StrokeStore {
         let next = self.history[self.live_index + 1].clone();
         self.import_history_entry(next);
         self.live_index += 1;
+        self.history_revision += 1;
 
         widget_flags.hide_undo = Some(!self.can_undo());
         widget_flags.hide_redo = Some(!self.can_redo());
@@ -428,6 +470,7 @@ impl StrokeStore {
     pub(crate) fn clear_history(&mut self, initial_state: HistoryEntry) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
 
+        self.history_revision += 1;
         self.history = VecDeque::from(vec![initial_state]);
         self.live_index = 0;
 
@@ -490,7 +533,6 @@ impl StrokeStore {
     }
 
     /// Permanently remove a stroke with the given key from the store.
-    #[allow(unused)]
     pub(crate) fn remove_stroke(&mut self, key: StrokeKey) -> Option<Stroke> {
         Arc::make_mut(&mut self.trash_components).remove(key);
         Arc::make_mut(&mut self.selection_components).remove(key);

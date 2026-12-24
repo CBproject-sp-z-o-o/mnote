@@ -22,9 +22,40 @@ use std::time::Instant;
 #[derive(Debug)]
 enum ShaperState {
     Idle,
-    BuildShape {
-        builder: Box<dyn Buildable<Emit = Shape>>,
-    },
+    BuildShape { builder: Box<dyn ShapeBuilder> },
+}
+
+/// A shape builder that can be copied, to discard pen input.
+trait ShapeBuilder: Buildable<Emit = Shape> {
+    fn clone_builder(&self) -> Box<dyn ShapeBuilder>;
+}
+
+impl<T> ShapeBuilder for T
+where
+    T: Buildable<Emit = Shape> + Clone + 'static,
+{
+    fn clone_builder(&self) -> Box<dyn ShapeBuilder> {
+        Box::new(self.clone())
+    }
+}
+
+/// The builder that was in progress, if any.
+pub(crate) struct ShaperCheckpoint(Option<Box<dyn ShapeBuilder>>);
+
+impl Shaper {
+    pub(crate) fn checkpoint(&self) -> ShaperCheckpoint {
+        ShaperCheckpoint(match &self.state {
+            ShaperState::Idle => None,
+            ShaperState::BuildShape { builder } => Some(builder.clone_builder()),
+        })
+    }
+
+    pub(crate) fn restore(&mut self, checkpoint: ShaperCheckpoint) {
+        self.state = match checkpoint.0 {
+            None => ShaperState::Idle,
+            Some(builder) => ShaperState::BuildShape { builder },
+        };
+    }
 }
 
 #[derive(Debug)]
@@ -271,7 +302,7 @@ fn new_builder(
     builder_type: ShapeBuilderType,
     element: Element,
     now: Instant,
-) -> Box<dyn Buildable<Emit = Shape>> {
+) -> Box<dyn ShapeBuilder> {
     match builder_type {
         ShapeBuilderType::Arrow => Box::new(ArrowBuilder::start(element, now)),
         ShapeBuilderType::Line => Box::new(LineBuilder::start(element, now)),

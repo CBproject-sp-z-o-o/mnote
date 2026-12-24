@@ -82,6 +82,26 @@ pub struct Typewriter {
     cursor_visible: bool,
 }
 
+/// The typewriter without its blink task, to discard pen input.
+pub(crate) struct TypewriterCheckpoint {
+    state: TypewriterState,
+    pos: Option<Vector2>,
+}
+
+impl Typewriter {
+    pub(crate) fn checkpoint(&self) -> TypewriterCheckpoint {
+        TypewriterCheckpoint {
+            state: self.state.clone(),
+            pos: self.pos,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, checkpoint: TypewriterCheckpoint) {
+        self.state = checkpoint.state;
+        self.pos = checkpoint.pos;
+    }
+}
+
 impl Default for Typewriter {
     fn default() -> Self {
         Self {
