@@ -208,8 +208,11 @@ fn draw_overlay(cx: &cairo::Context, items: &[DisplayItem]) -> anyhow::Result<()
         }
     };
 
-    for item in items {
-        match item {
+    for item in items.iter().flat_map(|item| match item {
+        DisplayItem::Group(group) => group.flattened().collect(),
+        item => vec![item.clone()],
+    }) {
+        match &item {
             DisplayItem::Fill {
                 path: p,
                 color,
@@ -251,6 +254,7 @@ fn draw_overlay(cx: &cairo::Context, items: &[DisplayItem]) -> anyhow::Result<()
                 cx.clip();
             }
             DisplayItem::ClipPop => cx.restore()?,
+            DisplayItem::Group(_) => {}
             DisplayItem::Raster(r) => {
                 let [a, b, c, d, e, f] = r.transform.as_coeffs();
                 let matrix = cairo::Matrix::new(a, b, c, d, e, f);

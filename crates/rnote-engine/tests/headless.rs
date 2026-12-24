@@ -5,6 +5,7 @@ use futures::executor::block_on;
 use parry2d_f64::bounding_volume::BoundingVolume;
 use parry2d_f64::math::Vector2;
 use rnote_compose::builders::PenPathBuilderType;
+use rnote_compose::overlay::DisplayItem;
 use rnote_compose::penpath::{Element, Segment};
 use rnote_compose::shapes::Shapeable;
 use rnote_compose::shapes::{Line, Shape};
@@ -662,4 +663,79 @@ fn split_erasing_shrinks_the_document() {
         "{tall} -> {}",
         engine.document.height
     );
+}
+
+/// The single highlight group of the overlay: its id and the area its paths cover.
+fn highlight(engine: &Engine) -> (u64, parry2d_f64::bounding_volume::Aabb) {
+    let mut presentation = Presentation::default();
+    engine.present(engine.camera.viewport(), &mut presentation);
+    let mut groups = presentation.overlay.iter().filter_map(|item| match item {
+        DisplayItem::Group(group) => Some(group),
+        _ => None,
+    });
+    let group = groups.next().expect("a highlight group");
+    assert!(groups.next().is_none(), "one group only");
+
+    let mut area = parry2d_f64::bounding_volume::Aabb::new_invalid();
+    for item in group.flattened() {
+        if let DisplayItem::Stroke { path, .. } | DisplayItem::Fill { path, .. } = item {
+            let rect = kurbo::Shape::bounding_box(&path);
+            area.take_point(Vector2::new(rect.x0, rect.y0));
+            area.take_point(Vector2::new(rect.x1, rect.y1));
+        }
+    }
+    (group.id, area)
+}
+
+#[test]
+fn the_highlight_moves_with_the_selection_without_being_recorded_again() {
+    let (mut engine, _rx, _config) = brush_engine();
+    let now = Instant::now();
+    for k in 0..100 {
+        let origin = Vector2::new(100.0, 100.0 + 3.0 * k as f64);
+        pen(&mut engine, origin, true, now);
+        pen(&mut engine, origin + Vector2::new(100.0, 2.0), true, now);
+        pen(&mut engine, origin + Vector2::new(200.0, 0.0), false, now);
+    }
+    let _ = engine.change_pen_style(PenStyle::Selector);
+    let _ = engine.select_all_strokes();
+    let (id, area) = highlight(&engine);
+
+    let close = |a: Vector2, b: Vector2| (a - b).length() < 1.0;
+    let drag = |engine: &mut Engine, from: Vector2, by: Vector2| {
+        pen(engine, from, true, now);
+        pen(engine, from + by, true, now);
+    };
+
+    let offset = Vector2::new(40.0, 30.0);
+    drag(&mut engine, area.center(), offset);
+    let (moving_id, moved) = highlight(&engine);
+    assert_eq!(moving_id, id);
+    assert!(close(moved.mins, area.mins + offset), "{moved:?}");
+    pen(&mut engine, area.center() + offset, false, now);
+    assert_eq!(highlight(&engine).0, id, "translated: nothing to record");
+
+    // resize at the bottom right corner
+    let (_, area) = highlight(&engine);
+    let corner = engine
+        .take_snapshot()
+        .stroke_components
+        .values()
+        .fold(
+            parry2d_f64::bounding_volume::Aabb::new_invalid(),
+            |acc, s| acc.merged(&s.bounds()),
+        )
+        .maxs
+        + Vector2::splat(9.0);
+    drag(&mut engine, corner, Vector2::new(100.0, 100.0));
+    let (resizing_id, resized) = highlight(&engine);
+    assert_eq!(resizing_id, id);
+    assert!(resized.extents().x > area.extents().x + 20.0, "{resized:?}");
+    pen(&mut engine, corner + Vector2::new(100.0, 100.0), false, now);
+    assert_ne!(highlight(&engine).0, id, "resized: widths changed");
+
+    let id = highlight(&engine).0;
+    let _ = engine.undo(now);
+    let _ = engine.select_all_strokes();
+    assert_ne!(highlight(&engine).0, id, "undo changed the strokes");
 }

@@ -390,6 +390,9 @@ impl AabbExt for Aabb {
                 };
 
                 split_aabbs.push(Aabb::new(mins, mins + split_size));
+                if split_aabbs.len() >= SPLIT_ALIGNED_MAX {
+                    return split_aabbs;
+                }
 
                 offset_inner += split_size[inner_idx];
             }
@@ -422,6 +425,10 @@ impl AabbExt for Aabb {
         self.mins.approx_eq(&other.mins) && self.maxs.approx_eq(&other.maxs)
     }
 }
+
+/// The most boxes [AabbExt::split_extended_origin_aligned] returns, and the most pages of a
+/// document with content.
+pub const SPLIT_ALIGNED_MAX: usize = 10_000;
 
 /// Extension trait for [`DAffine2`].
 pub trait DAffine2Ext

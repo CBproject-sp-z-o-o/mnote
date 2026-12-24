@@ -6,7 +6,7 @@
 // Imports
 use crate::capi::{MnoteModifier, MnotePenPhase, MnotePenSample, MnoteTool};
 use crate::core::DocumentDelegate;
-use crate::frame::{FrameCamera, FrameData, MnoteCamera};
+use crate::frame::{FrameCamera, FrameData, GroupData, MnoteCamera};
 use crate::types::*;
 use futures::channel::{mpsc, oneshot};
 use futures::executor::block_on;
@@ -590,8 +590,10 @@ pub(crate) struct Session {
     /// Offset and zoom as last seen, to notice the engine moving the view.
     known_view: (Vector2, f64),
     presentation: Presentation,
+    /// Set when the host takes overlay groups: the converted content of the ones last shown.
+    pub(crate) groups: Option<Vec<Arc<GroupData>>>,
     frame_seq: u64,
-    dirty: bool,
+    pub(crate) dirty: bool,
     change: StateChange,
     /// A command ran, the host waits for its `applied_command`.
     report: bool,
@@ -685,6 +687,7 @@ impl Session {
             // An opened file brings its own view.
             camera_revision: opened as u64,
             presentation: Presentation::default(),
+            groups: None,
             frame_seq: 0,
             dirty: true,
             change: StateChange::default(),
@@ -993,6 +996,7 @@ impl Session {
             frame_camera,
             self.engine.animation.frame_in_flight(),
             &mut self.presentation,
+            self.groups.as_mut(),
         );
         // The old frame is dropped after the lock is released.
         let old = lock(&self.shared.frame).replace(Arc::new(frame));

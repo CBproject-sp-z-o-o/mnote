@@ -1,7 +1,6 @@
 // Imports
 use super::{StrokeKey, StrokeStore};
 use p2d::bounding_volume::Aabb;
-use rayon::slice::ParallelSliceMut;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -111,7 +110,8 @@ impl StrokeStore {
 
     pub(super) fn sort_keys_chrono(&self, keys: &mut [StrokeKey]) {
         let chrono_components = &self.chrono_components;
-        keys.par_sort_unstable_by(|&first, &second| {
+        // Not in parallel: that would queue behind the renderings in the thread pool.
+        keys.sort_unstable_by(|&first, &second| {
             if let Some(first_chrono) = chrono_components.get(first)
                 && let Some(second_chrono) = chrono_components.get(second)
             {
