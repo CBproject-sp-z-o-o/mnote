@@ -140,7 +140,8 @@ fn compose_textured_line_path(line: &Line, options: &TexturedOptions) -> kurbo::
     let distr_dots_rx = Uniform::try_from(range_dots_rx).unwrap();
     let distr_dots_ry = Uniform::try_from(range_dots_ry).unwrap();
 
-    let n_dots = (area * 0.1 * options.density).round() as i32;
+    // Bounded, a file can hold segments of any length.
+    let n_dots = ((area * 0.1 * options.density).round() as i32).min(100_000);
 
     let mut bez_path = kurbo::BezPath::new();
 

@@ -77,6 +77,16 @@ impl StrokeStore {
             .collect()
     }
 
+    /// The strokes in view whose bounds the eraser touches, in the order that they are rendered.
+    fn keys_to_erase(&self, eraser_bounds: Aabb, viewport: Aabb) -> Vec<StrokeKey> {
+        let mut keys = self.stroke_keys_as_rendered_intersecting_bounds(eraser_bounds);
+        keys.retain(|&key| {
+            self.stroke_bounds(key)
+                .is_some_and(|bounds| bounds.intersects(&viewport))
+        });
+        keys
+    }
+
     /// Trash strokes that collide with the given bounds.
     pub(crate) fn trash_colliding_strokes(
         &mut self,
@@ -85,7 +95,7 @@ impl StrokeStore {
     ) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
 
-        self.stroke_keys_as_rendered_intersecting_bounds(viewport)
+        self.keys_to_erase(eraser_bounds, viewport)
             .into_iter()
             .for_each(|key| {
                 let mut trash_current_stroke = false;
@@ -93,14 +103,11 @@ impl StrokeStore {
                 if let Some(stroke) = self.stroke_components.get(key) {
                     match stroke.as_ref() {
                         Stroke::BrushStroke(_) | Stroke::ShapeStroke(_) => {
-                            // First check if eraser even intersects stroke bounds, avoiding unnecessary work
-                            if eraser_bounds.intersects(&stroke.bounds()) {
-                                for hitbox in stroke.hitboxes().into_iter() {
-                                    if eraser_bounds.intersects(&hitbox) {
-                                        trash_current_stroke = true;
+                            for hitbox in stroke.hitboxes().into_iter() {
+                                if eraser_bounds.intersects(&hitbox) {
+                                    trash_current_stroke = true;
 
-                                        break;
-                                    }
+                                    break;
                                 }
                             }
                         }
@@ -135,95 +142,90 @@ impl StrokeStore {
         let mut modified_keys = vec![];
 
         let new_strokes = self
-            .stroke_keys_as_rendered_intersecting_bounds(viewport)
+            .keys_to_erase(eraser_bounds, viewport)
             .into_iter()
             .flat_map(|key| {
-                let Some(stroke) = Arc::make_mut(&mut self.stroke_components)
-                    .get_mut(key)
-                    .map(Arc::make_mut)
-                else {
+                let Some(chrono_comp) = self.chrono_components.get(key).map(|c| **c) else {
                     return vec![];
                 };
 
-                let Some(chrono_comp) = self.chrono_components.get(key) else {
-                    return vec![];
-                };
+                // Only strokes that are hit are made mutable. Every other one stays shared with
+                // the history.
+                let mut hits = match self.stroke_components.get(key).map(|s| &**s) {
+                    Some(Stroke::BrushStroke(brushstroke)) => brushstroke
+                        .path
+                        .hittest(&eraser_bounds, brushstroke.style.stroke_width() * 0.5),
+                    _ => Vec::new(),
+                }
+                .into_iter();
 
                 let mut new_strokes = vec![];
                 let mut trash_current_stroke = false;
-                let stroke_bounds = stroke.bounds();
 
-                match stroke {
-                    Stroke::BrushStroke(brushstroke) => {
-                        if eraser_bounds.intersects(&stroke_bounds) {
+                match self.stroke_components.get(key).map(|s| &**s) {
+                    Some(Stroke::BrushStroke(_)) => {
+                        if let Some(first_hit) = hits.next()
+                            && let Some(Stroke::BrushStroke(brushstroke)) = self.get_stroke_mut(key)
+                        {
                             let mut split = Vec::new();
+                            let mut prev = first_hit;
+                            for hit in hits {
+                                let split_slice = &brushstroke.path.segments[prev..hit];
 
-                            let mut hits = brushstroke
-                                .path
-                                .hittest(&eraser_bounds, brushstroke.style.stroke_width() * 0.5)
-                                .into_iter();
-
-                            if let Some(first_hit) = hits.next() {
-                                let mut prev = first_hit;
-                                for hit in hits {
-                                    let split_slice = &brushstroke.path.segments[prev..hit];
-
-                                    // skip splits that don't have at least two segments (one's end as path start, one additional)
-                                    if split_slice.len() > 1 {
-                                        split.push(split_slice.to_vec());
-                                    }
-
-                                    prev = hit;
+                                // skip splits that don't have at least two segments (one's end as path start, one additional)
+                                if split_slice.len() > 1 {
+                                    split.push(split_slice.to_vec());
                                 }
 
-                                // Catch the last
-                                let last_split = &brushstroke.path.segments[prev..];
-                                if last_split.len() > 1 {
-                                    split.push(last_split.to_vec());
-                                }
+                                prev = hit;
+                            }
 
-                                for next_split in split {
-                                    let mut next_split_iter = next_split.into_iter();
-                                    let next_start = next_split_iter.next().unwrap().end();
+                            // Catch the last
+                            let last_split = &brushstroke.path.segments[prev..];
+                            if last_split.len() > 1 {
+                                split.push(last_split.to_vec());
+                            }
 
-                                    new_strokes.push((
-                                        Stroke::BrushStroke(BrushStroke::from_penpath(
-                                            PenPath::new_w_segments(next_start, next_split_iter),
-                                            brushstroke.style.clone(),
-                                        )),
-                                        chrono_comp.layer,
-                                    ));
-                                }
+                            for next_split in split {
+                                let mut next_split_iter = next_split.into_iter();
+                                let next_start = next_split_iter.next().unwrap().end();
 
-                                let first_split = &brushstroke.path.segments[..first_hit];
-                                // Modify the original stroke at the end.
-                                // We keep the start, so we only need at least one segment
-                                if !first_split.is_empty() {
-                                    brushstroke.replace_path(PenPath::new_w_segments(
-                                        brushstroke.path.start,
-                                        first_split.to_vec(),
-                                    ));
-                                    self.key_tree.update_with_key(key, brushstroke.bounds());
-                                } else {
-                                    trash_current_stroke = true;
-                                }
+                                new_strokes.push((
+                                    Stroke::BrushStroke(BrushStroke::from_penpath(
+                                        PenPath::new_w_segments(next_start, next_split_iter),
+                                        brushstroke.style.clone(),
+                                    )),
+                                    chrono_comp.layer,
+                                ));
+                            }
 
+                            let first_split = &brushstroke.path.segments[..first_hit];
+                            // Modify the original stroke at the end.
+                            // We keep the start, so we only need at least one segment
+                            if !first_split.is_empty() {
+                                brushstroke.replace_path(PenPath::new_w_segments(
+                                    brushstroke.path.start,
+                                    first_split.to_vec(),
+                                ));
+                                let bounds = brushstroke.bounds();
+                                self.key_tree.update_with_key(key, bounds);
+                            } else {
+                                trash_current_stroke = true;
+                            }
+
+                            modified_keys.push(key);
+                        }
+                    }
+                    Some(stroke @ Stroke::ShapeStroke(_)) => {
+                        for hitbox_elem in stroke.hitboxes().iter() {
+                            if eraser_bounds.intersects(hitbox_elem) {
+                                trash_current_stroke = true;
                                 modified_keys.push(key);
                             }
                         }
                     }
-                    Stroke::ShapeStroke(_) => {
-                        if eraser_bounds.intersects(&stroke_bounds) {
-                            for hitbox_elem in stroke.hitboxes().iter() {
-                                if eraser_bounds.intersects(hitbox_elem) {
-                                    trash_current_stroke = true;
-                                    modified_keys.push(key);
-                                }
-                            }
-                        }
-                    }
                     // Ignore other strokes when trashing with the Eraser
-                    Stroke::TextStroke(_) | Stroke::VectorImage(_) | Stroke::BitmapImage(_) => {}
+                    _ => {}
                 }
 
                 if trash_current_stroke {

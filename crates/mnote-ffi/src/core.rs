@@ -1,7 +1,8 @@
 //! The UniFFI objects.
 
 // Imports
-use crate::session::{self, DocShared, Session, Setup, doc_rect};
+use crate::guard;
+use crate::session::{self, DocShared, MAX_COORDINATE, Session, Setup, doc_rect};
 use crate::types::*;
 use anyhow::Context;
 use p2d::math::Vector2;
@@ -98,6 +99,7 @@ fn header_version(data: &[u8]) -> anyhow::Result<String> {
     {
         return Ok(version.0.to_string());
     }
+    guard::check_rnote(data)?;
     let mut json = Vec::new();
     flate2::read::MultiGzDecoder::new(data).read_to_end(&mut json)?;
     Ok(serde_json::from_slice::<Header>(&json)?.version)
@@ -162,6 +164,18 @@ impl EngineCore {
         delegate: Option<Arc<dyn DocumentDelegate>>,
     ) -> Result<Arc<DocumentHandle>, MnoteError> {
         let config = parse_config(config_json)?;
+        let data = on_worker(move || {
+            match kind {
+                FileKind::Rnote => guard::check_rnote(&data)?,
+                FileKind::Xopp => guard::check_xopp(&data)?,
+            }
+            Ok(data)
+        })
+        .await
+        .map_err(|e| match e {
+            MnoteError::Failed { message } => MnoteError::Load { message },
+            other => other,
+        })?;
         let (snapshot, source_version) = match kind {
             FileKind::Rnote => {
                 let version = header_version(&data).map_err(load_error)?;
@@ -205,17 +219,12 @@ pub struct DocumentHandle {
 
 impl Drop for DocumentHandle {
     fn drop(&mut self) {
-        self.shared.close();
+        // Releasing must not block, it can happen on the main thread.
+        self.shared.close(false);
     }
 }
 
 impl DocumentHandle {
-    /// For the tests of the panic handling.
-    #[doc(hidden)]
-    pub fn debug_panic(&self) -> u64 {
-        self.shared.post(|_| panic!("injected panic"))
-    }
-
     fn post(&self, job: impl FnOnce(&mut Session) + Send + 'static) -> u64 {
         self.shared.post(job)
     }
@@ -244,11 +253,22 @@ impl DocumentHandle {
     }
 }
 
+fn point(p: DocPoint) -> Vector2 {
+    let bounded = |v: f64| {
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-MAX_COORDINATE, MAX_COORDINATE)
+        }
+    };
+    Vector2::new(bounded(p.x), bounded(p.y))
+}
+
 /// Where content goes if the host names no position.
 fn import_position(s: &Session, position: Option<DocPoint>) -> Vector2 {
     position.map_or_else(
         || s.engine.camera.viewport().mins + Stroke::IMPORT_OFFSET_DEFAULT,
-        |p| Vector2::new(p.x, p.y),
+        point,
     )
 }
 
@@ -282,6 +302,16 @@ fn paste_stroke_content(s: &mut Session, content: StrokeContent, position: Optio
     s.apply(flags);
 }
 
+/// Only in builds for testing, so that a host can test its recovery from a crash.
+#[cfg(feature = "test-hooks")]
+#[uniffi::export]
+impl DocumentHandle {
+    /// Panics on the engine thread, which poisons the document.
+    pub fn debug_panic(&self) -> u64 {
+        self.shared.post(|_| panic!("mnote test hook panic"))
+    }
+}
+
 #[uniffi::export]
 impl DocumentHandle {
     /// The id used by the C interface.
@@ -291,7 +321,7 @@ impl DocumentHandle {
 
     /// Stops the engine thread and waits for it. Later calls fail. Also happens on release.
     pub fn close(&self) {
-        self.shared.close();
+        self.shared.close(true);
     }
 
     /// Wait until everything posted before is processed.
@@ -312,6 +342,15 @@ impl DocumentHandle {
     /// For opened `.rnote` files the version which wrote them, else none.
     pub fn source_format_version(&self) -> Option<String> {
         self.source_version.clone()
+    }
+
+    /// Have frames describe overlay groups, such as the highlight of a selection, instead of
+    /// listing their items one by one. Turn this on in a host which draws `MnoteOverlayKind_Group`.
+    pub fn set_overlay_groups(&self, enabled: bool) -> u64 {
+        self.post(move |s| {
+            s.groups = enabled.then(Vec::new);
+            s.dirty = true;
+        })
     }
 
     /// Inactive documents drop their rendering and publish no frames.
@@ -370,6 +409,7 @@ impl DocumentHandle {
         let position = options.position;
         match kind {
             ImportKind::Svg => {
+                guard::check_svg(&data).map_err(failed)?;
                 let rx = self
                     .query(move |s| {
                         let pos = import_position(s, position);
@@ -404,7 +444,7 @@ impl DocumentHandle {
                     .query(move |s| {
                         let prefs = s.config.read().import_prefs.pdf_import_prefs;
                         let pos = match (position, prefs.page_spacing) {
-                            (Some(p), _) => Vector2::new(p.x, p.y),
+                            (Some(p), _) => point(p),
                             // Page by page starts at the left edge of the document.
                             (None, PdfImportPageSpacing::OnePerDocumentPage) => {
                                 Vector2::new(0.0, s.engine.camera.viewport().mins[1].max(0.0))
@@ -426,6 +466,7 @@ impl DocumentHandle {
                 self.query(move |s| paste_text(s, text, position)).await
             }
             ImportKind::StrokeContent => {
+                guard::check_stroke_content(&data).map_err(failed)?;
                 let content: StrokeContent = serde_json::from_slice(&data).map_err(failed)?;
                 self.query(move |s| paste_stroke_content(s, content, position))
                     .await

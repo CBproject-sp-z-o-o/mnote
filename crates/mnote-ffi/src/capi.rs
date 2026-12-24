@@ -37,8 +37,8 @@ pub enum MnoteModifier {
     Alt = 4,
 }
 
-/// The most samples of one push.
-const MAX_SAMPLES: usize = 4096;
+/// Larger pushes are queued in pieces of this size.
+const CHUNK: usize = 4096;
 
 /// One input sample.
 #[repr(C)]
@@ -62,27 +62,24 @@ pub struct MnotePenSample {
 }
 
 /// Queue samples, oldest first. Returns the command sequence number, or 0 if nothing was queued
-/// (unknown, closed or crashed document, or invalid arguments).
+/// (unknown, closed or crashed document, or no samples). A move or hover with a position which
+/// is not finite is dropped; a down, up or cancel is kept at a neighbouring position.
 ///
 /// # Safety
 /// `samples` must point to `n` samples.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mnote_pen_push(doc: u64, samples: *const MnotePenSample, n: usize) -> u64 {
-    if samples.is_null() || n == 0 || n > MAX_SAMPLES {
+    if samples.is_null() || n == 0 {
         return 0;
     }
     catch_unwind(|| {
         // SAFETY: the caller guarantees `n` samples.
         let samples = unsafe { std::slice::from_raw_parts(samples, n) };
-        let finite = |s: &MnotePenSample| {
-            [s.time_s, s.x, s.y, s.pressure]
-                .iter()
-                .all(|v| v.is_finite())
-        };
-        if !samples.iter().all(finite) {
-            return 0;
-        }
-        session::lookup(doc).map_or(0, |d| d.push_pen(samples.to_vec()))
+        session::lookup(doc).map_or(0, |d| {
+            samples
+                .chunks(CHUNK)
+                .fold(0, |_, chunk| d.push_pen(chunk.to_vec()))
+        })
     })
     .unwrap_or(0)
 }
@@ -115,8 +112,8 @@ pub unsafe extern "C" fn mnote_camera_set(doc: u64, camera: *const MnoteCamera) 
     .unwrap_or(0)
 }
 
-/// Advance animations to the display frame shown at `target_time` (same clock as samples).
-/// Returns the command sequence number, or 0.
+/// Advance animations by one display frame. Returns the command sequence number, or 0.
+/// `target_time` is not used: the engine's animations step per call, not by time.
 #[unsafe(no_mangle)]
 pub extern "C" fn mnote_tick(doc: u64, target_time: f64) -> u64 {
     // The engine's animations are not timed, one tick is one frame.

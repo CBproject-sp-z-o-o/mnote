@@ -171,6 +171,15 @@ impl TextAttribute {
     }
 }
 
+/// The last character boundary of `text` that is not after `index`.
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename = "ranged_text_attribute")]
 pub struct RangedTextAttribute {
@@ -245,6 +254,20 @@ impl TextStyle {
             .font_family(&self.font_family)
             .unwrap_or(piet::FontFamily::SERIF);
 
+        // We need to sort the ranges before adding them to the text layout, else attributes might be skipped.
+        // The cairo backend asserts for it in debug builds.
+        //
+        // see https://docs.rs/piet/latest/piet/trait.TextLayoutBuilder.html#tymethod.range_attribute
+        let mut ranged_text_attributes = self.ranged_text_attributes.clone();
+        ranged_text_attributes.sort_unstable_by_key(|first| first.range.start);
+
+        // Ranges are byte offsets, which edits can leave inside a character. Pango then miscounts
+        // the lines, and building the layout panics.
+        for attr in &mut ranged_text_attributes {
+            attr.range = floor_char_boundary(&text, attr.range.start)
+                ..floor_char_boundary(&text, attr.range.end);
+        }
+
         let mut text_layout_builder = piet_text
             .new_text_layout(text)
             .font(font_family, self.font_size)
@@ -258,13 +281,6 @@ impl TextStyle {
         if let Some(max_width) = self.max_width {
             text_layout_builder = text_layout_builder.max_width(max_width);
         }
-
-        // We need to sort the ranges before adding them to the text layout, else attributes might be skipped.
-        // The cairo backend asserts for it in debug builds.
-        //
-        // see https://docs.rs/piet/latest/piet/trait.TextLayoutBuilder.html#tymethod.range_attribute
-        let mut ranged_text_attributes = self.ranged_text_attributes.clone();
-        ranged_text_attributes.sort_unstable_by_key(|first| first.range.start);
 
         // Apply ranged attributes
         for (range, piet_attr) in ranged_text_attributes
@@ -568,7 +584,7 @@ impl TextStroke {
         );
 
         Ok(GraphemeCursor::new(
-            hit_test_point.idx,
+            floor_char_boundary(&self.text, hit_test_point.idx),
             self.text.len(),
             true,
         ))
@@ -941,14 +957,15 @@ impl TextStroke {
             let mut offset = line_metric.end_offset;
 
             // Move cursor in front of new line characters if they exist.
+            // `offset` counts bytes. Counting characters here put the cursor inside of one.
             if offset > line_metric.start_offset
-                && (self.text.chars().nth(offset - 1) == Some('\n'))
+                && self.text.as_bytes().get(offset - 1) == Some(&b'\n')
             {
                 offset -= 1;
             }
 
             if offset > line_metric.start_offset
-                && (self.text.chars().nth(offset - 1) == Some('\r'))
+                && self.text.as_bytes().get(offset - 1) == Some(&b'\r')
             {
                 offset -= 1;
             }
@@ -980,7 +997,7 @@ impl TextStroke {
                     lines[next_line].y_offset + lines[next_line].height * 0.5,
                 ));
 
-                cursor.set_cursor(hit_test_point.idx);
+                cursor.set_cursor(floor_char_boundary(&self.text, hit_test_point.idx));
             }
         }
     }
@@ -1006,7 +1023,7 @@ impl TextStroke {
                     lines[prev_line].y_offset + lines[prev_line].height * 0.5,
                 ));
 
-                cursor.set_cursor(hit_test_point.idx);
+                cursor.set_cursor(floor_char_boundary(&self.text, hit_test_point.idx));
             }
         }
     }

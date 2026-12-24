@@ -1,7 +1,7 @@
 // Imports
-use super::StrokeKey;
 use super::chrono_comp::StrokeLayer;
 use super::render_comp::RenderCompState;
+use super::{StrokeKey, edit_pool};
 use crate::engine::{LayeredStroke, StrokeContent};
 use crate::strokes::{Content, Stroke};
 use crate::{StrokeStore, WidgetFlags};
@@ -9,11 +9,16 @@ use geo::intersects::Intersects;
 use geo::prelude::Contains;
 use p2d::bounding_volume::{Aabb, BoundingVolume};
 use p2d::math::Vector2;
+use rayon::iter::{IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use rnote_compose::Color;
 use rnote_compose::Transformable;
 use rnote_compose::penpath::Element;
 use rnote_compose::shapes::Shapeable;
+use slotmap::SecondaryMap;
 use std::sync::Arc;
+
+/// Fewer strokes than this are not worth handing to other threads.
+const PARALLEL_MIN_STROKES: usize = 64;
 
 /// Systems that are related to the stroke components.
 impl StrokeStore {
@@ -22,8 +27,14 @@ impl StrokeStore {
         self.stroke_components.get(key).map(|stroke| &**stroke)
     }
 
+    /// Grows with every change that can affect the shape of a stroke.
+    pub(crate) fn geometry_revision(&self) -> u64 {
+        self.geometry_revision
+    }
+
     /// Gets a mutable reference to a stroke.
     pub(crate) fn get_stroke_mut(&mut self, key: StrokeKey) -> Option<&mut Stroke> {
+        self.geometry_revision += 1;
         Arc::make_mut(&mut self.stroke_components)
             .get_mut(key)
             .map(Arc::make_mut)
@@ -48,11 +59,6 @@ impl StrokeStore {
         keys.iter()
             .filter_map(|&key| self.stroke_components.get(key).cloned())
             .collect()
-    }
-
-    /// All keys from the stroke components slotmap, unordered.
-    pub(crate) fn keys_unordered(&self) -> Vec<StrokeKey> {
-        self.stroke_components.keys().collect()
     }
 
     #[allow(unused)]
@@ -123,27 +129,59 @@ impl StrokeStore {
             .collect::<Vec<Stroke>>()
     }
 
+    /// Runs `f` on the strokes of the given keys, many of them in parallel.
+    ///
+    /// Does not touch the R-tree or the renderings.
+    fn edit_strokes<T: Send>(
+        &mut self,
+        keys: &[StrokeKey],
+        f: impl Fn(&mut Stroke) -> T + Sync,
+    ) -> Vec<(StrokeKey, T)> {
+        if keys.len() < PARALLEL_MIN_STROKES {
+            return keys
+                .iter()
+                .filter_map(|&key| Some((key, f(self.get_stroke_mut(key)?))))
+                .collect();
+        }
+
+        self.geometry_revision += 1;
+        let wanted: SecondaryMap<StrokeKey, ()> = keys.iter().map(|&key| (key, ())).collect();
+        let mut strokes: Vec<(StrokeKey, &mut Arc<Stroke>)> =
+            Arc::make_mut(&mut self.stroke_components)
+                .iter_mut()
+                .filter(|(key, _)| wanted.contains_key(*key))
+                .collect();
+
+        edit_pool().install(|| {
+            strokes
+                .par_iter_mut()
+                .map(|(key, stroke)| (*key, f(Arc::make_mut(stroke))))
+                .collect()
+        })
+    }
+
+    /// Changes the geometry of the strokes and keeps the R-tree up to date.
+    fn transform_strokes(&mut self, keys: &[StrokeKey], f: impl Fn(&mut Stroke) + Sync) {
+        let bounds = self.edit_strokes(keys, |stroke| {
+            f(stroke);
+            stroke.bounds()
+        });
+        self.key_tree.update_with_keys(bounds);
+    }
+
     /// Updates the stroke geometry.
     ///
     /// The stroke then needs to update its rendering.
     pub(crate) fn update_geometry_for_stroke(&mut self, key: StrokeKey) {
-        if let Some(stroke) = Arc::make_mut(&mut self.stroke_components)
-            .get_mut(key)
-            .map(Arc::make_mut)
-        {
-            stroke.update_geometry();
-            self.key_tree.update_with_key(key, stroke.bounds());
-            self.set_rendering_dirty(key);
-        }
+        self.update_geometry_for_strokes(&[key]);
     }
 
     /// Updates the strokes geometries.
     ///
     /// The strokes then need to update their rendering.
     pub(crate) fn update_geometry_for_strokes(&mut self, keys: &[StrokeKey]) {
-        keys.iter().for_each(|&key| {
-            self.update_geometry_for_stroke(key);
-        });
+        self.transform_strokes(keys, |stroke| stroke.update_geometry());
+        self.set_rendering_dirty_for_strokes(keys);
     }
 
     /// The bounds enclosing all strokes that are not trashed.
@@ -173,56 +211,30 @@ impl StrokeStore {
             .unwrap_or(0.0)
     }
 
+    /// The bounds of a stroke, without computing them again.
+    pub(crate) fn stroke_bounds(&self, key: StrokeKey) -> Option<Aabb> {
+        self.key_tree.bounds_of(key)
+    }
+
     /// Generate the enclosing bounds for the given keys.
     pub(crate) fn bounds_for_strokes(&self, keys: &[StrokeKey]) -> Option<Aabb> {
-        let mut keys_iter = keys.iter();
-        let key = keys_iter.next()?;
-        let first = self.stroke_components.get(*key)?;
-        let mut bounds = first.bounds();
-
-        keys_iter
-            .filter_map(|&key| self.stroke_components.get(key))
-            .for_each(|stroke| {
-                bounds.merge(&stroke.bounds());
-            });
-
-        Some(bounds)
+        keys.iter()
+            .filter_map(|&key| self.stroke_bounds(key))
+            .reduce(|a, b| a.merged(&b))
     }
 
     /// Collect all stroke bounds for the given keys.
     pub(crate) fn strokes_bounds(&self, keys: &[StrokeKey]) -> Vec<Aabb> {
         keys.iter()
-            .filter_map(|&key| Some(self.stroke_components.get(key)?.bounds()))
+            .filter_map(|&key| self.stroke_bounds(key))
             .collect::<Vec<Aabb>>()
-    }
-
-    pub(crate) fn set_stroke_pos(&mut self, key: StrokeKey, pos: Vector2) {
-        let Some(stroke) = Arc::make_mut(&mut self.stroke_components)
-            .get_mut(key)
-            .map(Arc::make_mut)
-        else {
-            return;
-        };
-        stroke.set_pos(pos);
-        self.key_tree.update_with_key(key, stroke.bounds());
     }
 
     /// Translate the strokes by the offset.
     ///
     /// The strokes then need to update their geometry and rendering.
     pub(crate) fn translate_strokes(&mut self, keys: &[StrokeKey], offset: Vector2) {
-        keys.iter().for_each(|&key| {
-            if let Some(stroke) = Arc::make_mut(&mut self.stroke_components)
-                .get_mut(key)
-                .map(Arc::make_mut)
-            {
-                {
-                    // translate the stroke geometry
-                    stroke.translate(offset);
-                    self.key_tree.update_with_key(key, stroke.bounds());
-                }
-            }
-        });
+        self.transform_strokes(keys, |stroke| stroke.translate(offset));
     }
 
     /// Translate the stroke rendering images.
@@ -246,18 +258,13 @@ impl StrokeStore {
     ///
     /// Strokes then need to update their rendering.
     pub(crate) fn rotate_strokes(&mut self, keys: &[StrokeKey], angle: f64, center: Vector2) {
-        keys.iter().for_each(|&key| {
-            if let Some(stroke) = Arc::make_mut(&mut self.stroke_components)
-                .get_mut(key)
-                .map(Arc::make_mut)
-            {
-                {
-                    // rotate the stroke geometry
-                    stroke.rotate(angle, center);
-                    self.key_tree.update_with_key(key, stroke.bounds());
-                }
-            }
-        });
+        self.transform_strokes(keys, |stroke| stroke.rotate(angle, center));
+    }
+
+    fn set_rendering_dirty_where(&mut self, changed: Vec<(StrokeKey, bool)>) {
+        for (key, _) in changed.into_iter().filter(|(_, changed)| *changed) {
+            self.set_rendering_dirty(key);
+        }
     }
 
     /// Change the stroke and text color for the given keys.
@@ -270,30 +277,22 @@ impl StrokeStore {
             return widget_flags;
         }
 
-        keys.iter().for_each(|&key| {
-            if let Some(stroke) = Arc::make_mut(&mut self.stroke_components)
-                .get_mut(key)
-                .map(Arc::make_mut)
-            {
-                {
-                    match stroke {
-                        Stroke::BrushStroke(brush_stroke) => {
-                            brush_stroke.style.set_stroke_color(color);
-                            self.set_rendering_dirty(key);
-                        }
-                        Stroke::ShapeStroke(shape_stroke) => {
-                            shape_stroke.style.set_stroke_color(color);
-                            self.set_rendering_dirty(key);
-                        }
-                        Stroke::TextStroke(text_stroke) => {
-                            text_stroke.text_style.color = color;
-                            self.set_rendering_dirty(key);
-                        }
-                        _ => {}
-                    }
-                }
+        let changed = self.edit_strokes(keys, |stroke| match stroke {
+            Stroke::BrushStroke(brush_stroke) => {
+                brush_stroke.style.set_stroke_color(color);
+                true
             }
+            Stroke::ShapeStroke(shape_stroke) => {
+                shape_stroke.style.set_stroke_color(color);
+                true
+            }
+            Stroke::TextStroke(text_stroke) => {
+                text_stroke.text_style.color = color;
+                true
+            }
+            _ => false,
         });
+        self.set_rendering_dirty_where(changed);
 
         widget_flags.redraw = true;
         widget_flags.store_modified = true;
@@ -311,18 +310,8 @@ impl StrokeStore {
             return widget_flags;
         }
 
-        keys.iter().for_each(|&key| {
-            if let Some(stroke) = Arc::make_mut(&mut self.stroke_components)
-                .get_mut(key)
-                .map(Arc::make_mut)
-            {
-                let stroke_modified = stroke.set_to_inverted_brightness_color();
-
-                if stroke_modified {
-                    self.set_rendering_dirty(key);
-                }
-            }
-        });
+        let changed = self.edit_strokes(keys, |stroke| stroke.set_to_inverted_brightness_color());
+        self.set_rendering_dirty_where(changed);
 
         widget_flags.redraw = true;
         widget_flags.store_modified = true;
@@ -340,26 +329,18 @@ impl StrokeStore {
             return widget_flags;
         }
 
-        keys.iter().for_each(|&key| {
-            if let Some(stroke) = Arc::make_mut(&mut self.stroke_components)
-                .get_mut(key)
-                .map(Arc::make_mut)
-            {
-                {
-                    match stroke {
-                        Stroke::BrushStroke(brush_stroke) => {
-                            brush_stroke.style.set_fill_color(color);
-                            self.set_rendering_dirty(key);
-                        }
-                        Stroke::ShapeStroke(shape_stroke) => {
-                            shape_stroke.style.set_fill_color(color);
-                            self.set_rendering_dirty(key);
-                        }
-                        _ => {}
-                    }
-                }
+        let changed = self.edit_strokes(keys, |stroke| match stroke {
+            Stroke::BrushStroke(brush_stroke) => {
+                brush_stroke.style.set_fill_color(color);
+                true
             }
+            Stroke::ShapeStroke(shape_stroke) => {
+                shape_stroke.style.set_fill_color(color);
+                true
+            }
+            _ => false,
         });
+        self.set_rendering_dirty_where(changed);
 
         widget_flags.redraw = true;
         widget_flags.store_modified = true;
@@ -382,24 +363,6 @@ impl StrokeStore {
 
                 for image in render_comp.images.iter_mut() {
                     image.rotate(angle, center);
-                }
-            }
-        });
-    }
-
-    /// Scale the strokes with the factor.
-    ///
-    /// The strokes then need to update their rendering.
-    pub(crate) fn scale_strokes(&mut self, keys: &[StrokeKey], scale: Vector2) {
-        keys.iter().for_each(|&key| {
-            if let Some(stroke) = Arc::make_mut(&mut self.stroke_components)
-                .get_mut(key)
-                .map(Arc::make_mut)
-            {
-                {
-                    // rotate the stroke geometry
-                    stroke.scale(scale);
-                    self.key_tree.update_with_key(key, stroke.bounds());
                 }
             }
         });
@@ -429,9 +392,11 @@ impl StrokeStore {
         scale: Vector2,
         pivot: Vector2,
     ) {
-        self.translate_strokes(keys, -pivot);
-        self.scale_strokes(keys, scale);
-        self.translate_strokes(keys, pivot);
+        self.transform_strokes(keys, |stroke| {
+            stroke.translate(-pivot);
+            stroke.scale(scale);
+            stroke.translate(pivot);
+        });
     }
 
     /// Scale the stroke rendering images with a pivot.
@@ -480,7 +445,7 @@ impl StrokeStore {
                 }
 
                 let stroke = self.stroke_components.get(key)?;
-                let stroke_bounds = stroke.bounds();
+                let stroke_bounds = self.stroke_bounds(key)?;
 
                 if path_polygon.contains(&crate::utils::p2d_aabb_to_geo_polygon(stroke_bounds)) {
                     return Some(key);
@@ -535,7 +500,7 @@ impl StrokeStore {
                 }
 
                 let stroke = self.stroke_components.get(key)?;
-                let stroke_bounds = stroke.bounds();
+                let stroke_bounds = self.stroke_bounds(key)?;
 
                 if path_linestring.intersects(&crate::utils::p2d_aabb_to_geo_polygon(stroke_bounds))
                 {
@@ -568,7 +533,7 @@ impl StrokeStore {
                 }
 
                 let stroke = self.stroke_components.get(key)?;
-                let stroke_bounds = stroke.bounds();
+                let stroke_bounds = self.stroke_bounds(key)?;
 
                 if aabb.contains(&stroke_bounds) {
                     return Some(key);
@@ -614,14 +579,8 @@ impl StrokeStore {
     /// Return all keys below the given `y`.
     pub(crate) fn keys_below_y(&self, y: f64) -> Vec<StrokeKey> {
         self.stroke_components
-            .iter()
-            .filter_map(|(key, stroke)| {
-                if stroke.bounds().mins[1] > y {
-                    Some(key)
-                } else {
-                    None
-                }
-            })
+            .keys()
+            .filter(|&key| self.stroke_bounds(key).is_some_and(|b| b.mins[1] > y))
             .collect::<Vec<StrokeKey>>()
     }
 
@@ -663,10 +622,8 @@ impl StrokeStore {
         bounds: Aabb,
     ) -> impl Iterator<Item = &'a StrokeKey> {
         keys.into_iter().filter(move |key| {
-            self.stroke_components
-                .get(**key)
-                .map(|s| s.bounds().intersects(&bounds))
-                .unwrap_or(false)
+            self.stroke_bounds(**key)
+                .is_some_and(|b| b.intersects(&bounds))
         })
     }
 
@@ -732,26 +689,38 @@ impl StrokeStore {
             .iter()
             .fold(Aabb::new_invalid(), |acc, s| acc.merged(&s.stroke.bounds()));
 
-        clipboard_content
-            .strokes
+        // Everything is done to the strokes before they go into the store, so that each enters
+        // the R-tree and the chronological order once.
+        let prepared = edit_pool().install(|| {
+            clipboard_content
+                .strokes
+                .into_par_iter()
+                .map(|LayeredStroke { stroke, layer }| {
+                    let offset = stroke.bounds().mins - clipboard_bounds.mins;
+                    let mut stroke = (*stroke).clone();
+
+                    // position strokes without resizing
+                    stroke.set_pos(pos);
+                    stroke.translate(offset);
+
+                    // apply a rescale around a pivot
+                    stroke.translate(-pos);
+                    stroke.scale(Vector2::new(ratio, ratio));
+                    stroke.translate(pos);
+                    (stroke, layer)
+                })
+                .collect::<Vec<_>>()
+        });
+
+        let keys = prepared
             .into_iter()
-            .map(|stroke_content_stroke| {
-                let LayeredStroke { stroke, layer } = stroke_content_stroke;
-                let offset = stroke.bounds().mins - clipboard_bounds.mins;
-                let key = self.insert_stroke((*stroke).clone(), Some(layer));
-
-                // position strokes without resizing
-                self.set_stroke_pos(key, pos);
-                self.translate_strokes(&[key], offset);
-
-                // apply a rescale around a pivot
-                self.scale_strokes_with_pivot(&[key], Vector2::new(ratio, ratio), pos);
-                self.scale_strokes_images_with_pivot(&[key], Vector2::new(ratio, ratio), pos);
-
-                // select keys
+            .map(|(stroke, layer)| {
+                let key = self.insert_stroke_unindexed(stroke, Some(layer));
                 self.set_selected(key, true);
                 key
             })
-            .collect()
+            .collect::<Vec<StrokeKey>>();
+        self.index_strokes(&keys);
+        keys
     }
 }

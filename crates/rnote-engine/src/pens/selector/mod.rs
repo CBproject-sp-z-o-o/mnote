@@ -1,4 +1,5 @@
 // Modules
+mod highlight;
 mod penevents;
 
 // Imports
@@ -9,7 +10,6 @@ use crate::Svg;
 use crate::engine::{EngineView, EngineViewMut, StrokeContent};
 use crate::snap::SnapCorner;
 use crate::store::StrokeKey;
-use crate::strokes::Content;
 use crate::{Camera, DrawableOnDoc, Engine, WidgetFlags};
 use futures::channel::oneshot;
 use kurbo::Shape;
@@ -84,6 +84,7 @@ impl Default for SelectorState {
 pub struct Selector {
     pub(super) state: SelectorState,
     pos: Option<Vector2>,
+    highlight: highlight::HighlightCache,
 }
 
 impl Default for Selector {
@@ -91,6 +92,7 @@ impl Default for Selector {
         Self {
             state: Default::default(),
             pos: None,
+            highlight: Default::default(),
         }
     }
 }
@@ -421,11 +423,12 @@ impl DrawableOnDoc for Selector {
                 ..
             } => {
                 // Draw the highlight for the selected strokes
-                for stroke in engine_view.store.get_strokes_ref(selection) {
-                    if let Err(e) = stroke.draw_highlight(cx, engine_view.camera.total_zoom()) {
-                        error!("Failed to draw stroke highlight, Err: {e:?}");
-                    }
-                }
+                cx.group(self.highlight.get(
+                    engine_view.store,
+                    selection,
+                    engine_view.camera.total_zoom(),
+                    engine_view.camera.image_scale(),
+                ));
 
                 Self::draw_selection_overlay(
                     cx,
