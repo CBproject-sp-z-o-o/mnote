@@ -15,11 +15,22 @@
             let modified: Date?
         }
 
+        enum Written: Sendable {
+            case done(Done)
+            /// Someone else's content is in the file, or writing is blocked.
+            case refused
+            case deleted
+        }
+
         /// Whether the file can simply be replaced. A locked one is AppKit's to ask about.
         static func allowed(_ url: URL) -> Bool {
             var url = url
             url.removeAllCachedResourceValues()
             let locked = try? url.resourceValues(forKeys: [.isUserImmutableKey]).isUserImmutable
+            // A deleted one: the replacement finds that out and says so.
+            if !FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+                return true
+            }
             return FileManager.default.isWritableFile(atPath: url.path(percentEncoded: false))
                 && locked != true
         }
@@ -28,17 +39,16 @@
         /// once coordination is granted: a write which waits for another application holds nothing.
         private nonisolated static let order = NSLock()
 
-        /// Returns nil, having written nothing, if `writeGuard` refuses.
         /// - Parameter keepVersion: add the result to the versions under Revert To.
         static func replace(
             _ url: URL, engine: EngineDocument, writeGuard: WriteGuard,
             presenter: any NSFilePresenter & Sendable, keepVersion: Bool
-        ) async throws -> Done? {
+        ) async throws -> Written {
             try await withCheckedThrowingContinuation { continuation in
                 // A thread of its own: coordination and the engine wait below.
                 DispatchQueue.global(qos: .userInitiated).async {
                     var coordination: NSError?
-                    var result: Result<Done?, any Error>?
+                    var result: Result<Written, any Error>?
                     NSFileCoordinator(filePresenter: presenter).coordinate(
                         writingItemAt: url, options: [], error: &coordination
                     ) { target in
@@ -56,32 +66,25 @@
             }
         }
 
-        private static func write(
+        /// Encodes and replaces. The caller holds file coordination.
+        nonisolated static func write(
             _ target: URL, engine: EngineDocument, writeGuard: WriteGuard, keepVersion: Bool
-        ) throws -> Done? {
+        ) throws -> Written {
             let url = target.resolvingSymlinksInPath()
             let name = url.lastPathComponent
             let saved = try blocking { try await engine.saveBytes(fileName: name) }
-            let manager = FileManager.default
-            // The only place a sandboxed app may prepare a replacement for a file it was given.
-            let folder = try manager.url(
-                for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url,
-                create: true)
-            defer { try? manager.removeItem(at: folder) }
-            let replacement = folder.appending(path: name)
-            try AtomicFile.writeSynced(saved.data, to: replacement)
-            // Asked last: someone else may have written while we encoded.
-            guard writeGuard.refusal(overwriting: try? Data(contentsOf: url)) == nil
-            else { return nil }
-            _ = try manager.replaceItemAt(url, withItemAt: replacement)
+            switch try replaceDocument(at: url, with: saved.data, guardedBy: writeGuard) {
+            case .replaced: break
+            case .deleted: return .deleted
+            case .changedByOthers, .unreadable: return .refused
+            }
             let hash = contentHash(saved.data)
-            writeGuard.base = hash
             if keepVersion { _ = try? NSFileVersion.addOfItem(at: url, withContentsOf: url) }
             var written = url
             written.removeAllCachedResourceValues()
             let modified = try? written.resourceValues(forKeys: [.contentModificationDateKey])
                 .contentModificationDate
-            return Done(saved: saved, hash: hash, modified: modified)
+            return .done(Done(saved: saved, hash: hash, modified: modified))
         }
     }
 #endif

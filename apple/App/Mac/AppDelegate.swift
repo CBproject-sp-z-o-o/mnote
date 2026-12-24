@@ -84,7 +84,7 @@
                         try await document.session?.keepForQuit()
                     } catch {
                         sender.reply(toApplicationShouldTerminate: false)
-                        document.presentError(error)
+                        document.askAboutUnsecured(error)
                         return
                     }
                 }

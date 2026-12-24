@@ -48,6 +48,7 @@ cbindgen --config crates/mnote-ffi/cbindgen.toml --output crates/mnote-ffi/inclu
         --library "$CARGO_TARGET_DIR/${triples[0]}/release/libmnote_ffi.a" \
         --language swift --no-format --out-dir "$gen/swift"
 )
+mkdir -p apple/Packages/MnoteEngine/Sources/MnoteBindings
 cp "$gen/swift/mnote_ffi.swift" apple/Packages/MnoteEngine/Sources/MnoteBindings/
 
 # The same Swift method with and without the hooks, so that the app compiles against both.

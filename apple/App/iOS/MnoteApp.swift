@@ -31,6 +31,8 @@
             DocumentRoot(opening: $opening)
                 .ignoresSafeArea()
                 .onOpenURL { opening = $0 }
+                // A window which is there takes the file; none is added for it.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
     }
 #endif

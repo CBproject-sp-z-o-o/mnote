@@ -42,6 +42,8 @@
         }
         /// The question waiting for `click`.
         static var prompt: DocumentPrompt?
+        /// What another writer does between our check of a file and its replacement, once.
+        nonisolated static let race = Box<(@Sendable () -> Void)?>(nil)
         static var lastError: String?
         private static var panelAnswer: URL?
 
@@ -205,6 +207,17 @@
                 prompt = nil
                 button.action()
                 try await Task.sleep(for: .seconds(1))
+            // clickThenDraw <n> <button>: strokes drawn while the choice is still being carried out.
+            case "clickThenDraw":
+                let title = args.dropFirst().joined(separator: " ")
+                guard let button = prompt?.buttons.first(where: { $0.title == title })
+                else { throw CocoaError(.featureUnsupported) }
+                prompt = nil
+                let drawing = try session()
+                button.action()
+                await Task.yield()
+                drawStrokes(Int(args[0]) ?? 1, in: drawing)
+                try await Task.sleep(for: .seconds(3))
             // panel <path>: the answer of the next save panel. Without a path it is cancelled.
             case "panel": panelAnswer = args.first.map(url)
             case "revert", "duplicate": try await host.scriptCommand(command)
@@ -322,6 +335,45 @@
                     at: folder, includingPropertiesForKeys: nil)) ?? []
                 {
                     try? FileManager.default.removeItem(at: file)
+                }
+            // race <target> <source>: the source is renamed over the target during the next save.
+            case "race":
+                let (target, source) = (url(args[0]).path, url(args[1]).path)
+                race.value = { _ = rename(source, target) }
+            // delete <path> [coordinated]
+            case "delete":
+                let target = url(args[0])
+                if args.count > 1 {
+                    await Task.detached {
+                        var error: NSError?
+                        NSFileCoordinator().coordinate(
+                            writingItemAt: target, options: .forDeleting, error: &error
+                        ) { try? FileManager.default.removeItem(at: $0) }
+                    }.value
+                } else {
+                    try FileManager.default.removeItem(at: target)
+                }
+            // As a backup or a preview reads it.
+            case "read":
+                let target = url(args[0])
+                await Task.detached {
+                    var error: NSError?
+                    NSFileCoordinator().coordinate(readingItemAt: target, error: &error) {
+                        _ = try? Data(contentsOf: $0)
+                    }
+                }.value
+            // As with a full disk.
+            case "lockDrafts":
+                let drafts = DraftStore().directory.path
+                if args.first == "1" {
+                    try FileManager.default.createDirectory(
+                        atPath: drafts, withIntermediateDirectories: true)
+                    try FileManager.default.setAttributes(
+                        [.posixPermissions: 0o500], ofItemAtPath: drafts)
+                } else {
+                    // Nothing to unlock if it is not there.
+                    try? FileManager.default.setAttributes(
+                        [.posixPermissions: 0o700], ofItemAtPath: drafts)
                 }
             case "readonly":
                 try FileManager.default.setAttributes(

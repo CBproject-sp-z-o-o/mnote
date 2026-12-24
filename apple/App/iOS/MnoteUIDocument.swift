@@ -13,6 +13,7 @@
         nonisolated private let loaded = Box<LoadedDocument?>(nil)
         nonisolated private let guardBox = Box<WriteGuard?>(nil)
         nonisolated private let refused = Box(false)
+        nonisolated private let vanished = Box(false)
         /// Why the file could not be read.
         nonisolated let readFailure = Box<String?>(nil)
         /// The memory the file needs, if the user has to agree first.
@@ -21,6 +22,11 @@
         @MainActor private var checking: Task<Void, Never>?
         /// Asked to show the conflict choice.
         @MainActor var onConflict: (() -> Void)?
+        @MainActor var onDeleted: (() -> Void)?
+        /// Neither the file nor a draft could take the ink, so the document stays open.
+        @MainActor var onUnsecured: ((any Error) -> Void)?
+        /// The content as it was opened, for Revert.
+        @MainActor private var opened: Data?
 
         override var savingFileType: String? { DocumentTypes.rnote }
 
@@ -60,6 +66,7 @@
 
         @MainActor private func adopt(_ content: LoadedDocument, draftID: UUID) -> DocumentSession {
             session?.end()
+            opened = opened ?? content.data
             let session = DocumentSession(
                 engine: content.engine, name: localizedName, fileURL: fileURL, gate: content.gate,
                 draftID: draftID, savedData: content.data)
@@ -111,21 +118,29 @@
             safelyTo url: URL, for saveOperation: UIDocument.SaveOperation
         ) throws {
             let isOwnFile = url.standardizedFileURL == fileURL.standardizedFileURL
-            let writeGuard = guardBox.value
-            if isOwnFile, writeGuard?.refusal(overwriting: try? Data(contentsOf: url)) != nil {
+            // Another file is UIKit's to create; our own is only replaced if it is as we know it.
+            guard isOwnFile, let writeGuard = guardBox.value else {
+                return try super.writeContents(
+                    contents, andAttributes: additionalFileAttributes, safelyTo: url,
+                    for: saveOperation)
+            }
+            guard let pending = contents as? PendingSave else { throw CocoaError(.userCancelled) }
+            let engine = pending.engine
+            let name = pending.name
+            let result = try blocking { try await engine.saveBytes(fileName: name) }
+            switch try replaceDocument(at: url, with: result.data, guardedBy: writeGuard) {
+            case .replaced: break
+            case .deleted:
+                vanished.value = true
+                refused.value = true
+                throw CocoaError(.userCancelled)
+            case .changedByOthers, .unreadable:
                 refused.value = true
                 throw CocoaError(.userCancelled)
             }
-            try super.writeContents(
-                contents, andAttributes: additionalFileAttributes, safelyTo: url,
-                for: saveOperation)
-            guard let result = (contents as? PendingSave)?.result.value else { return }
-            if isOwnFile { writeGuard?.base = contentHash(result.data) }
             nonisolated(unsafe) let document = self
             Task { @MainActor in
-                if isOwnFile {
-                    document.session?.saved(result.data, revision: result.contentRevision)
-                }
+                document.session?.saved(result.data, revision: result.contentRevision)
             }
         }
 
@@ -136,6 +151,13 @@
             // UIKit calls this on the main thread.
             nonisolated(unsafe) let document = self
             Task { @MainActor in
+                var saveOperation = saveOperation
+                // Save Again after the file was deleted: the user said so, nothing to look at.
+                if url == document.fileURL, !FileManager.default.fileExists(atPath: url.path),
+                    document.session?.writeGuard.base == nil
+                {
+                    saveOperation = .forCreating
+                }
                 if saveOperation == .forOverwriting {
                     await document.checkExternalChange()
                     if document.session?.writeGuard.blocked == true {
@@ -161,10 +183,33 @@
         override func close(completionHandler: (@Sendable (Bool) -> Void)? = nil) {
             nonisolated(unsafe) let document = self
             Task { @MainActor in
-                do { try await document.session?.keepForQuit() } catch {
-                    document.session?.errorMessage = error.localizedDescription
+                // The only copy of ink never leaves memory without a choice.
+                guard await document.mayClose() else {
+                    completionHandler?(false)
+                    return
                 }
                 document.superClose(completionHandler)
+            }
+        }
+
+        @MainActor private func mayClose() async -> Bool {
+            guard let session else { return true }
+            if session.status == .deleted {
+                onDeleted?()
+                return false
+            }
+            do {
+                try await session.keepForQuit()
+                return true
+            } catch {
+                // No draft; the file may still take it.
+                if session.status.mayAutosave,
+                    await save(to: fileURL, for: .forOverwriting), !session.isDirty
+                {
+                    return true
+                }
+                onUnsecured?(error)
+                return false
             }
         }
 
@@ -197,7 +242,9 @@
 
         /// The content into a new file; this one stays as it is.
         @MainActor func writeCopy(to url: URL) async throws {
-            guard let engine = session?.engine as? EngineDocument else { return }
+            guard let engine = session?.engine as? EngineDocument else {
+                throw CocoaError(.fileWriteUnknown)
+            }
             await session?.settle()
             let result = try await engine.saveBytes(fileName: url.lastPathComponent)
             try AtomicFile.write(result.data, to: url)
@@ -209,6 +256,38 @@
         override nonisolated func presentedItemDidChange() {
             nonisolated(unsafe) let document = self
             Task { @MainActor in await document.checkExternalChange() }
+        }
+
+        override nonisolated func accommodatePresentedItemDeletion(
+            completionHandler: @escaping @Sendable ((any Error)?) -> Void
+        ) {
+            nonisolated(unsafe) let document = self
+            completionHandler(nil)
+            // A writer which replaces the file asks this too. The read waits until it is done and
+            // finds either new content or nothing.
+            Task { @MainActor in await document.checkExternalChange() }
+        }
+
+        @MainActor private func fileWasDeleted() async {
+            guard let session, !session.isDeleted else { return }
+            await session.fileDeleted()
+            onDeleted?()
+        }
+
+        /// A reader took the file and is done: nothing was replaced.
+        override nonisolated func relinquishPresentedItem(
+            toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void
+        ) {
+            nonisolated(unsafe) let document = self
+            super.relinquishPresentedItem(toReader: { reacquire in
+                reader {
+                    reacquire?()
+                    Task { @MainActor in
+                        await document.session?.readerFinished(
+                            disk: await fileData(document.fileURL))
+                    }
+                }
+            })
         }
 
         // A writer asks for our changes before it replaces or merges the file: keep them first.
@@ -249,7 +328,13 @@
         }
 
         @MainActor private func lookAtFile() async {
-            guard let session, let data = await fileData(fileURL) else { return }
+            guard let session else { return }
+            let data: Data
+            switch await coordinatedRead(fileURL, presenter: Presenter(value: self)) {
+            case .data(let read): data = read
+            case .missing: return await fileWasDeleted()
+            case .unreadable: return
+            }
             let wasConflict = session.conflict
             switch await session.fileChanged(disk: data) {
             case .ignore: break
@@ -289,12 +374,41 @@
 
         /// The user's choice to have the file's version: ours is dropped only once it is read.
         @MainActor func reload() async throws {
-            guard let session, let data = await fileData(fileURL) else {
+            guard let session else { return }
+            let chosen = session.seenRevision()
+            guard case .data(let data) = await coordinatedRead(fileURL, presenter: Presenter(value: self)) else {
                 throw CocoaError(.fileReadUnknown)
             }
             let content = try await read(data)
+            try await keepLateStrokes(since: chosen)
             session.discard()
             install(content)
+        }
+
+        /// Reload and Revert drop what the user saw when choosing, not what they drew since.
+        @MainActor private func keepLateStrokes(since revision: UInt64) async throws {
+            guard let session, try await session.keepAside(since: revision) else { return }
+            session.errorMessage =
+                "What you drew while the file was loading is kept and offered the next time."
+        }
+
+        /// Back to the content the document had when it was opened.
+        @MainActor func revert() async throws {
+            guard let session, let opened, session.status == .clean || session.status == .dirty
+            else { return }
+            let chosen = session.seenRevision()
+            let content = try await read(opened)
+            guard case .data(let disk) = await coordinatedRead(fileURL, presenter: Presenter(value: self)) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            try await keepLateStrokes(since: chosen)
+            session.discard()
+            session.replace(engine: content.engine, savedData: disk, gate: session.gate)
+            if disk != opened {
+                session.markRecovered()
+                updateChangeCount(.done)
+                _ = await save(to: fileURL, for: .forOverwriting)
+            }
         }
 
         @MainActor func keepMine() async {
@@ -306,13 +420,21 @@
         }
 
         override func handleError(_ error: any Error, userInteractionPermitted: Bool) {
+            if vanished.value {
+                vanished.value = false
+                refused.value = false
+                finishedHandlingError(error, recovered: false)
+                nonisolated(unsafe) let document = self
+                Task { @MainActor in await document.fileWasDeleted() }
+                return
+            }
             if refused.value {
                 // Someone else's content is in the file.
                 refused.value = false
                 finishedHandlingError(error, recovered: false)
                 nonisolated(unsafe) let document = self
                 Task { @MainActor in
-                    guard let session = document.session, !session.conflict,
+                    guard let session = document.session, !session.conflict, !session.isDeleted,
                         !session.gate.isLocked
                     else { return }
                     await session.writeWasRefused()

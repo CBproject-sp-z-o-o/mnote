@@ -24,6 +24,18 @@
                 second = document
                 return nil
             }
+            // show <path>: another window asks for a file.
+            if args.first == "show" {
+                let window = DocumentViewController()
+                window.loadViewIfNeeded()
+                do {
+                    let document = try await window.show(Testing.url(args[1]))
+                    let shared = document === controller.mnoteDocument
+                    return shared ? "opened shared" : "opened another instance"
+                } catch is CancellationError {
+                    return "brought the open one forward"
+                }
+            }
             guard let second, let session = second.session else {
                 throw CocoaError(.featureUnsupported)
             }
@@ -57,6 +69,8 @@
                 throw CocoaError(.fileWriteUnknown)
             }
             document.session?.discard()
+            // The document has the new name now; opened afresh, as by a person.
+            await controller.closeCurrent()
             try await controller.show(url)
         }
 
@@ -80,7 +94,13 @@
         // `simctl io screenshot` does it on the simulator.
         func scriptScreenshot() async throws -> Data { throw CocoaError(.featureUnsupported) }
 
-        func scriptCommand(_ name: String) async throws { throw CocoaError(.featureUnsupported) }
+        func scriptCommand(_ name: String) async throws {
+            switch name {
+            case "revert": try await need().revert()
+            case "duplicate": try await controller.duplicate()
+            default: throw CocoaError(.featureUnsupported)
+            }
+        }
 
         func scriptMove(to url: URL) async throws {
             let document = try need()

@@ -99,7 +99,7 @@ put() {
 fresh() {
     local documents=
     [ "$mode" = sim ] && documents="; clearDocuments"
-    run "clearDrafts; resetDefaults; remove g; mkdir g$documents" >/dev/null
+    run "lockDrafts 0; clearDrafts; resetDefaults; remove g; mkdir g$documents" >/dev/null
 }
 
 test_save_reopen() {
@@ -457,6 +457,64 @@ test_xopp() {
     check "a Xournal++ file opens with its two strokes" has 'report strokes=2 '
 }
 
+# What the second review found: nothing is overwritten, closed or dropped without a choice.
+test_safety() {
+    two_files
+    run "open g/a.rnote; draw 3; race g/a.rnote g/b.rnote; save; sleep 3; prompt; report; strokes g/a.rnote; drafts"
+    check "a rename during the save: asks" is prompt 1 'changed by another application'
+    check "a rename during the save: ours kept in memory" is report 1 'strokes=4 .*status=conflict'
+    check "a rename during the save: theirs stays in the file" is strokes 1 ' 7$'
+    check "a rename during the save: ours in a draft" is drafts 1 ':4"\]'
+    two_files
+    run "open g/a.rnote; draw 1; sleep 2; drafts"
+    check "the first stroke is in a draft at once" is drafts 1 ':2"\]'
+    two_files
+    run "open g/a.rnote; draw 3; read g/a.rnote; sleep 2; save; sleep 2; drafts; external g/a.rnote g/b.rnote write; sleep 3; prompt; report"
+    check "after a reader and a save no draft is left" is drafts 1 '\[\]'
+    check "and the next change by others is just loaded" is report 1 'strokes=7 .*dirty=false'
+    local how
+    for how in "" coordinated; do
+        two_files
+        run "open g/a.rnote; draw 3; save; sleep 2; delete g/a.rnote $how; activate; sleep 3; prompt; report; drafts; click Save Again; sleep 3; strokes g/a.rnote; drafts"
+        check "deleted $how: asks" is prompt 1 'was deleted'
+        check "deleted $how: content still there, and in a draft" is drafts 1 ':4"\]'
+        check "deleted $how: Save Again brings it back" is strokes 1 ' 4$'
+        check "deleted $how: no draft left" is drafts 2 '\[\]'
+    done
+    two_files
+    run "open g/a.rnote; draw 3; external g/a.rnote g/b.rnote write; sleep 3; delete g/a.rnote; activate; sleep 3; report; drafts"
+    check "conflict, then deleted: ours still there" is report 1 'strokes=4 .*status=deleted'
+    two_files
+    run "open g/a.rnote; draw 3; external g/a.rnote g/b.rnote write; sleep 3; clickThenDraw 2 Reload; report; drafts"
+    check "drawn during Reload: theirs shown" is report 1 'strokes=7 '
+    check "drawn during Reload: the late strokes are kept" is drafts 1 'late strokes\):6'
+    two_files
+    if [ "$mode" = mac ]; then
+        run "open g/a.rnote; draw 3; external g/a.rnote g/b.rnote write; sleep 3; click Cancel; lockDrafts 1; draw 1; quit; sleep 3; prompt; report; lockDrafts 0"
+        check "no draft possible: quit is refused and says so" is prompt 1 'could not be saved'
+        check "no draft possible: ink still there" is report 1 'strokes=5 '
+    else
+        run "open g/a.rnote; draw 3; external g/a.rnote g/b.rnote write; sleep 3; click Cancel; lockDrafts 1; draw 1; close; sleep 2; prompt; report; lockDrafts 0; click Try Again; sleep 3; drafts"
+        check "no draft possible: close is refused and says so" is prompt 1 'could not be saved'
+        check "no draft possible: ink still there" is report 1 'strokes=5 '
+        check "no draft possible: Try Again keeps it" is drafts 1 ':5"\]'
+        two_files
+        run "open g/a.rnote; draw 3; external g/a.rnote g/b.rnote write; sleep 3; panel g/copy.rnote; clickThenDraw 2 Save a Copy…; strokes g/copy.rnote"
+        check "drawn during Save a Copy: in the copy" is strokes 1 ' 6$'
+        two_files
+        run "open g/a.rnote; second show g/a.rnote; draw 1; report"
+        check "a second window brings the open one forward" is second 1 'brought the open one forward'
+        check "and drawing goes on in it" is report 1 'strokes=2 '
+        two_files
+        run "open g/a.rnote; draw 3; save; sleep 2; revert; sleep 3; report; strokes g/a.rnote"
+        check "Revert: as it was opened" is report 1 'strokes=1 '
+        check "Revert: in the file too" is strokes 1 ' 1$'
+        two_files
+        run "open g/a.rnote; draw 3; duplicate; sleep 3; report; strokes ../Documents/a copy.rnote"
+        check "Duplicate: a second file with everything" is strokes 1 ' 4$'
+    fi
+}
+
 test_tabs() {
     [ "$mode" = mac ] || return 0
     fresh
@@ -465,7 +523,7 @@ test_tabs() {
 }
 
 run "clearDrafts; clearAutosave" >/dev/null
-for t in ${ONLY:-save_reopen defaults recovery older_file errors external coordinated closing drafts quit document_commands two_windows crash disk_full xopp tabs kills}; do
+for t in ${ONLY:-save_reopen defaults recovery older_file errors external coordinated closing drafts quit document_commands two_windows crash disk_full xopp safety tabs kills}; do
     echo "== $t ($mode)"
     "test_$t"
 done

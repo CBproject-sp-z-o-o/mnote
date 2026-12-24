@@ -23,7 +23,7 @@
 
     /// The launch experience and the editor of one window.
     final class DocumentViewController: UIDocumentViewController,
-        UIDocumentBrowserViewControllerDelegate
+        UIDocumentBrowserViewControllerDelegate, UIDocumentPickerDelegate
     {
         private var host: UIViewController?
         /// Drafts are offered once per process, not once per window.
@@ -34,7 +34,19 @@
         private var waiting: URL?
         private var scoped: URL?
 
-        var mnoteDocument: MnoteUIDocument? { document as? MnoteUIDocument }
+        /// Also held here until it is closed: the system can let go of one which refused to.
+        private var held: MnoteUIDocument?
+        var mnoteDocument: MnoteUIDocument? { document as? MnoteUIDocument ?? held }
+
+        private final class Weak {
+            weak var controller: DocumentViewController?
+            init(_ controller: DocumentViewController) { self.controller = controller }
+        }
+        /// Every window's controller, to find a file which is open already.
+        private static var all: [Weak] = []
+
+        /// What could not be kept while the app was in the background.
+        private var unsecured: (any Error)?
 
         /// A file another app or the Files app asks to open, in place.
         func openFromOutside(_ url: URL) {
@@ -44,10 +56,30 @@
             }
             perform {
                 self.access(url)
-                if url.standardizedFileURL != self.mnoteDocument?.fileURL.standardizedFileURL {
-                    try await self.show(url)
-                }
+                try await self.show(url)
             }
+        }
+
+        /// One document has one engine with one view of it, so a file which another window shows
+        /// is brought to the front there instead of being opened again.
+        private func showElsewhere(_ url: URL) -> Bool {
+            Self.all.removeAll { $0.controller == nil }
+            guard
+                let other = Self.all.compactMap(\.controller).first(where: {
+                    $0 !== self && $0.mnoteDocument?.fileURL.resolved == url.resolved
+                })
+            else { return false }
+            if let session = other.view.window?.windowScene?.session {
+                UIApplication.shared.activateSceneSession(
+                    for: UISceneSessionActivationRequest(session: session))
+            }
+            // A window which was made only for this file has nothing to show.
+            if mnoteDocument == nil, let mine = view.window?.windowScene?.session,
+                mine !== other.view.window?.windowScene?.session
+            {
+                UIApplication.shared.requestSceneSessionDestruction(mine, options: nil)
+            }
+            return true
         }
 
         private func access(_ url: URL) {
@@ -58,6 +90,7 @@
 
         override func viewDidLoad() {
             super.viewDidLoad()
+            Self.all.append(Weak(self))
             let rnote = UTType(DocumentTypes.rnote) ?? .data
             let browser = UIDocumentBrowserViewController(
                 forOpening: [rnote, UTType(DocumentTypes.xopp) ?? .data])
@@ -119,6 +152,14 @@
         }
 
         @objc private func becameActive() {
+            if unsecured != nil {
+                unsecured = nil
+                perform {
+                    do { try await self.mnoteDocument?.session?.keepForQuit() } catch {
+                        self.askAboutUnsecured(error, closing: false)
+                    }
+                }
+            }
             guard let document = mnoteDocument else { return }
             Task { await document.checkExternalChange() }
         }
@@ -139,6 +180,8 @@
         /// after.
         @objc private func saveDraftsNow() {
             do { try mnoteDocument?.session?.flushDraft() } catch {
+                // The document stays open; said again on return.
+                unsecured = error
                 mnoteDocument?.session?.errorMessage = error.localizedDescription
             }
         }
@@ -155,7 +198,11 @@
         func show(
             _ url: URL, recovering draft: Draft? = nil, allowLarge: Bool = false
         ) async throws -> MnoteUIDocument {
-            await closeCurrent()
+            if draft == nil, url.resolved == mnoteDocument?.fileURL.resolved, let mnoteDocument {
+                return mnoteDocument
+            }
+            if showElsewhere(url) { throw CancellationError() }
+            guard await closeCurrent() else { throw CancellationError() }
             let new = MnoteUIDocument(fileURL: url)
             new.allowLarge.value = allowLarge
             guard await new.open() else {
@@ -193,6 +240,9 @@
                 try await lookForDrafts(of: new)
             }
             new.onConflict = { [weak self] in self?.askAboutConflict() }
+            new.onDeleted = { [weak self] in self?.askAboutDeletion() }
+            new.onUnsecured = { [weak self] in self?.askAboutUnsecured($0, closing: true) }
+            held = new
             document = new
             showEditor()
             return new
@@ -266,12 +316,57 @@
             host = new
         }
 
-        func closeCurrent() async {
-            guard let current = mnoteDocument else { return }
-            _ = await current.close()
+        /// False if the document stays, because its ink could not be kept anywhere.
+        @discardableResult func closeCurrent() async -> Bool {
+            guard let current = mnoteDocument else { return true }
+            let closed = await current.close()
+            // Not closed also means: the last save failed, with a draft to show for it.
+            if !closed, current.documentState != .closed { return false }
             current.session?.end()
+            held = nil
             document = nil
             hideEditor()
+            return true
+        }
+
+        override func navigationItemDidUpdate() {
+            super.navigationItemDidUpdate()
+            let previous = navigationItem.titleMenuProvider
+            let identifier = UIMenu.Identifier("org.cbproject.mnote.document")
+            navigationItem.titleMenuProvider = { [weak self] suggested in
+                var menu = previous?(suggested) ?? UIMenu(children: suggested)
+                guard let self, !menu.children.contains(where: { ($0 as? UIMenu)?.identifier == identifier })
+                else { return menu }
+                menu = menu.replacingChildren(
+                    menu.children + [
+                        UIMenu(
+                            identifier: identifier, options: .displayInline,
+                            children: [
+                                UIAction(
+                                    title: "Duplicate",
+                                    image: UIImage(systemName: "plus.square.on.square")
+                                ) { _ in self.perform { try await self.duplicate() } },
+                                UIAction(
+                                    title: "Revert",
+                                    image: UIImage(systemName: "arrow.uturn.backward.circle")
+                                ) { _ in self.askToRevert() },
+                            ])
+                    ])
+                return menu
+            }
+        }
+
+        /// The content as a second file, which the window then shows. This one is saved as usual.
+        func duplicate() async throws {
+            guard let document = mnoteDocument else { return }
+            let url = URL.free(in: .documentsDirectory, named: "\(document.localizedName) copy")
+            try await document.writeCopy(to: url)
+            try await show(url)
+        }
+
+        private func askToRevert() {
+            guard let document = mnoteDocument else { return }
+            ask(.revert(document.localizedName) { self.perform { try await document.revert() } })
         }
 
         func hideEditor() {
@@ -285,7 +380,10 @@
 
         private func ask(_ prompt: DocumentPrompt) {
             #if DEBUG
-                if Testing.argument != nil {
+                // -mnoteShowQuestions: XCUITest answers them.
+                if Testing.argument != nil,
+                    !ProcessInfo.processInfo.arguments.contains("-mnoteShowQuestions")
+                {
                     Testing.prompt = prompt
                     return
                 }
@@ -316,6 +414,81 @@
                     cancel: {}))
         }
 
+        func askAboutDeletion() {
+            guard let document = mnoteDocument else { return }
+            ask(
+                .deleted(
+                    document.localizedName,
+                    saveAgain: { self.perform { await document.keepMine() } },
+                    saveCopy: { self.perform { try await self.saveCopy() } },
+                    discard: { self.perform { await self.discardAndClose() } },
+                    cancel: {}))
+        }
+
+        /// `closing`: the user wanted the document closed.
+        private func askAboutUnsecured(_ error: any Error, closing: Bool) {
+            guard let document = mnoteDocument else { return }
+            ask(
+                .unsecured(
+                    document.localizedName, reason: error.localizedDescription,
+                    tryAgain: {
+                        self.perform {
+                            if closing {
+                                await self.closeCurrent()
+                            } else {
+                                try await document.session?.keepForQuit()
+                            }
+                        }
+                    },
+                    saveCopy: { self.perform { try await self.saveCopyElsewhere() } },
+                    keepOpen: {},
+                    discard: closing ? { self.perform { await self.discardAndClose() } } : nil))
+        }
+
+        /// The user's choice: nothing of it is written any more.
+        private func discardAndClose() async {
+            mnoteDocument?.session?.discard()
+            mnoteDocument?.session?.holdWrites(true)
+            await closeCurrent()
+        }
+
+        /// Into a folder the user picks, writing there directly: the app's own disk may be full.
+        private func saveCopyElsewhere() async throws {
+            guard let document = mnoteDocument else { return }
+            guard let folder = await chooseFolder() else { return }
+            let scoped = folder.startAccessingSecurityScopedResource()
+            defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+            let url = URL.free(in: folder, named: "\(document.localizedName) copy")
+            try await document.writeCopy(to: url)
+            await discardAndClose()
+        }
+
+        private var folderAnswer: CheckedContinuation<URL?, Never>?
+
+        private func chooseFolder() async -> URL? {
+            #if DEBUG
+                if Testing.argument != nil { return Testing.takePanelAnswer() }
+            #endif
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
+            picker.delegate = self
+            return await withCheckedContinuation { continuation in
+                folderAnswer = continuation
+                top.present(picker, animated: true)
+            }
+        }
+
+        func documentPicker(
+            _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
+        ) {
+            folderAnswer?.resume(returning: urls.first)
+            folderAnswer = nil
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            folderAnswer?.resume(returning: nil)
+            folderAnswer = nil
+        }
+
         func askAboutConflict() {
             guard let document = mnoteDocument else { return }
             ask(
@@ -329,13 +502,21 @@
 
         /// The content into a file of its own, which the window then shows.
         private func saveCopy() async throws {
+            guard let session = mnoteDocument?.session else { return }
             guard let document = mnoteDocument else { return }
             var url = URL.free(in: .documentsDirectory, named: "\(document.localizedName) copy")
             #if DEBUG
                 url = Testing.takePanelAnswer() ?? url
             #endif
-            try await document.writeCopy(to: url)
-            document.session?.discard()
+            // Again, if something was drawn while the copy was written.
+            var revision: UInt64
+            repeat {
+                await session.settle()
+                revision = session.contentRevision
+                try await document.writeCopy(to: url)
+            } while await !session.discard(upTo: revision)
+            // What is here now is in the copy; this file is not written.
+            session.holdWrites(true)
             try await show(url)
         }
 
@@ -351,6 +532,7 @@
                 }
             case .askConflict: askAboutConflict()
             case .askOlderFile: askAboutOlderFile()
+            case .askDeleted: askAboutDeletion()
             case .nothing:
                 if session.gate.isLocked {
                     session.errorMessage = "Nothing has changed, so the file stays as it is."
@@ -511,7 +693,11 @@
                 EditorView(session: session)
                     .toolbarVisibility(.hidden, for: .navigationBar)
                     .toolbar {
-                        if session.status == .conflict {
+                        if session.status == .deleted {
+                            ToolbarItem(placement: .bottomBar) {
+                                Button("Deleted…") { controller?.askAboutDeletion() }
+                            }
+                        } else if session.status == .conflict {
                             ToolbarItem(placement: .bottomBar) {
                                 Button("Resolve…") { controller?.askAboutConflict() }
                             }

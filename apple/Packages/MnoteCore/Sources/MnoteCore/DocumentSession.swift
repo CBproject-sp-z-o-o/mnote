@@ -392,6 +392,13 @@ public final class DocumentSession {
         if let new = try? await engine.flushedState() { apply(new) }
     }
 
+    /// The revision of what the user sees now, strokes still in the engine's queue included. At
+    /// once, so that nothing drawn after a choice counts as seen when it was made.
+    public func seenRevision() -> UInt64 {
+        if let new = try? blocking({ [engine] in try await engine.flushedState() }) { apply(new) }
+        return contentRevision
+    }
+
     /// For quit: like `flushDraft` without blocking.
     public func keepForQuit() async throws {
         await settle()

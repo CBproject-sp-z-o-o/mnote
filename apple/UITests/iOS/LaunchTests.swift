@@ -69,6 +69,51 @@ final class LaunchTests: XCTestCase {
         expect(status, contains: "strokes=1 ")
     }
 
+    /// The system's own back button must not take away the only copy of ink.
+    @MainActor
+    func testBackWithNowhereToKeepTheInk() {
+        let app = XCUIApplication()
+        app.launchArguments =
+            Self.isolated + [
+                "-mnoteShowQuestions", "-mnoteScript",
+                "remove g; mkdir g; new; draw 7; saveAs g/b.rnote; close; new; draw 1; "
+                    + "saveAs g/a.rnote; draw 3; external g/a.rnote g/b.rnote write; sleep 3; "
+                    + "lockDrafts 1; draw 1; sleep 90; lockDrafts 0",
+            ]
+        app.launch()
+        let conflict = app.alerts.element(
+            matching: NSPredicate(format: "label CONTAINS 'changed by another'"))
+        XCTAssertTrue(conflict.waitForExistence(timeout: 40))
+        conflict.buttons["Cancel"].tap()
+        sleep(3)
+        let status = app.staticTexts["status"]
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        attach(app, "before back")
+        back.tap()
+        let unsecured = app.alerts.element(
+            matching: NSPredicate(format: "label CONTAINS 'could not be saved'"))
+        XCTAssertTrue(unsecured.waitForExistence(timeout: 20), app.debugDescription)
+        attach(app, "refused")
+        unsecured.buttons["Keep Open"].firstMatch.tap()
+        sleep(1)
+        attach(app, "kept open")
+        expect(status, contains: "strokes=5 ")
+    }
+
+    @MainActor
+    func testTitleMenuHasDuplicateAndRevert() {
+        let app = XCUIApplication()
+        let name = "menu-\(UUID().uuidString)"
+        app.launchArguments = Self.isolated + ["-mnoteOpen", name + ".rnote"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Test Stroke"].waitForExistence(timeout: 30))
+        app.navigationBars.buttons[name + ", Actions Menu"].tap()
+        XCTAssertTrue(app.buttons["Duplicate"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["Revert"].exists)
+        attach(app, "title menu")
+    }
+
     @MainActor
     private func expect(_ element: XCUIElement, contains text: String) {
         let predicate = NSPredicate(format: "label CONTAINS %@", text)
