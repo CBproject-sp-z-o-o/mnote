@@ -273,3 +273,74 @@ fn edit_10k_selected_strokes() {
         block_on(doc.flush()).unwrap();
     }
 }
+
+/// Zigzags of the eraser across the 10k file, both styles, at 240 Hz.
+/// cargo test --release -p mnote-ffi --test latency erase -- --ignored --nocapture
+#[test]
+#[ignore = "needs a release build and the generated fixture"]
+fn erase_on_10k_strokes() {
+    let path = std::env::var("MNOTE_FIXTURE").unwrap_or_else(|_| {
+        format!(
+            "{}/../../../../build/fixtures/strokes-10k.rnote",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    });
+    let bytes = std::fs::read(&path).unwrap();
+    let mut failed = false;
+    for style in ["trash_colliding_strokes", "split_colliding_strokes"] {
+        let (doc, events) = open(bytes.clone());
+        let before = stroke_count(save(&doc));
+        let id = doc.id();
+        let (tx, frames) = mpsc::channel();
+        *events.frames.lock().unwrap() = Some(tx);
+        let mut config: serde_json::Value =
+            serde_json::from_str(&block_on(doc.pens_config_json()).unwrap()).unwrap();
+        config["eraser_config"]["style"] = style.into();
+        doc.set_pens_config_json(config.to_string()).unwrap();
+        doc.set_pen_style(mnote_ffi::PenStyle::Eraser);
+        let seq = set_camera(id, (-96.0, -96.0), 1.0, (1366.0, 1000.0));
+        wait_until("all rendered", || {
+            Frame::acquire(id, 0)
+                .is_some_and(|f| f.view().host_camera_seq >= seq && f.view().placeholder_count == 0)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+
+        let mut latencies = Vec::new();
+        // 20 passes of 120 samples, each over ground which was not erased before.
+        for pass in 0..20u32 {
+            for i in 0..120u32 {
+                while frames.try_recv().is_ok() {}
+                let x = 100.0 + f64::from(i) * 5.5;
+                let y = 100.0 + f64::from(pass) * 40.0 + (f64::from(i) * 0.4).sin() * 15.0;
+                let phase = match i {
+                    0 => Down,
+                    119 => Up,
+                    _ => Move,
+                };
+                let pushed = Instant::now();
+                let seq = push(id, &[sample(x, y, uptime(), phase)]);
+                while Frame::acquire(id, 0).is_none_or(|f| f.view().applied_command < seq) {
+                    frames
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("no frame");
+                }
+                latencies.push(pushed.elapsed().as_secs_f64() * 1e3);
+                std::thread::sleep(
+                    Duration::from_secs_f64(1.0 / 240.0).saturating_sub(pushed.elapsed()),
+                );
+            }
+        }
+        let after = stroke_count(save(&doc));
+        assert_ne!(before, after, "nothing was erased");
+        latencies.sort_by(f64::total_cmp);
+        let p99 = percentile(&latencies, 0.99);
+        println!(
+            "{style}: {before} -> {after} strokes; p50 {:.2} ms  p95 {:.2} ms  p99 {p99:.2} ms  max {:.2} ms",
+            percentile(&latencies, 0.50),
+            percentile(&latencies, 0.95),
+            latencies[latencies.len() - 1]
+        );
+        failed |= p99 >= 8.0;
+    }
+    assert!(!failed, "p99 over the 8 ms budget");
+}
