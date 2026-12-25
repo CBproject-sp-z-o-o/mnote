@@ -72,6 +72,16 @@ impl LaserTool {
         }
     }
 
+    /// Remove the path being drawn.
+    pub(crate) fn discard_input(&mut self) {
+        if matches!(self.state, ToolsState::Active) {
+            self.pen_paths.pop();
+            self.path_builder = None;
+            self.state = ToolsState::Idle;
+            self.fade_start_time = Some(Instant::now());
+        }
+    }
+
     pub fn start_fade(&mut self, now: Instant) {
         self.fade_start_time = Some(now);
     }

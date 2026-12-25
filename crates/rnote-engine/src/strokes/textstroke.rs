@@ -1,5 +1,6 @@
 // Imports
 use super::Content;
+use super::stroke::sane_size;
 use crate::{Camera, Drawable};
 use itertools::Itertools;
 use kurbo::Shape;
@@ -171,6 +172,15 @@ impl TextAttribute {
     }
 }
 
+/// The last character boundary of `text` that is not after `index`.
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename = "ranged_text_attribute")]
 pub struct RangedTextAttribute {
@@ -245,6 +255,20 @@ impl TextStyle {
             .font_family(&self.font_family)
             .unwrap_or(piet::FontFamily::SERIF);
 
+        // We need to sort the ranges before adding them to the text layout, else attributes might be skipped.
+        // The cairo backend asserts for it in debug builds.
+        //
+        // see https://docs.rs/piet/latest/piet/trait.TextLayoutBuilder.html#tymethod.range_attribute
+        let mut ranged_text_attributes = self.ranged_text_attributes.clone();
+        ranged_text_attributes.sort_unstable_by_key(|first| first.range.start);
+
+        // Ranges are byte offsets, which edits can leave inside a character. Pango then miscounts
+        // the lines, and building the layout panics.
+        for attr in &mut ranged_text_attributes {
+            attr.range = floor_char_boundary(&text, attr.range.start)
+                ..floor_char_boundary(&text, attr.range.end);
+        }
+
         let mut text_layout_builder = piet_text
             .new_text_layout(text)
             .font(font_family, self.font_size)
@@ -259,12 +283,14 @@ impl TextStyle {
             text_layout_builder = text_layout_builder.max_width(max_width);
         }
 
-        // We need to sort the ranges before adding them to the text layout, else attributes might be skipped.
-        // The cairo backend asserts for it in debug builds.
-        //
-        // see https://docs.rs/piet/latest/piet/trait.TextLayoutBuilder.html#tymethod.range_attribute
-        let mut ranged_text_attributes = self.ranged_text_attributes.clone();
-        ranged_text_attributes.sort_unstable_by_key(|first| first.range.start);
+        // A file can hold ranges and sizes which make no sense. They are left out, the text stays.
+        ranged_text_attributes.retain(|attr| {
+            attr.range.start < attr.range.end
+                && match attr.attribute {
+                    TextAttribute::FontSize(size) => sane_size(size),
+                    _ => true,
+                }
+        });
 
         // Apply ranged attributes
         for (range, piet_attr) in ranged_text_attributes
@@ -568,7 +594,7 @@ impl TextStroke {
         );
 
         Ok(GraphemeCursor::new(
-            hit_test_point.idx,
+            floor_char_boundary(&self.text, hit_test_point.idx),
             self.text.len(),
             true,
         ))
@@ -578,7 +604,7 @@ impl TextStroke {
         self.text.insert_str(cursor.cur_cursor(), text);
 
         // translate the text attributes
-        self.translate_attrs_after_cursor(cursor.cur_cursor(), text.len() as i32);
+        self.adjust_attrs_for_replacement(cursor.cur_cursor()..cursor.cur_cursor(), text.len());
 
         *cursor = GraphemeCursor::new(cursor.cur_cursor() + text.len(), self.text.len(), true);
     }
@@ -591,10 +617,7 @@ impl TextStroke {
                 self.text.replace_range(prev_pos..cur_pos, "");
 
                 // translate the text attributes
-                self.translate_attrs_after_cursor(
-                    prev_pos,
-                    prev_pos as i32 - cur_pos as i32 + "".len() as i32,
-                );
+                self.adjust_attrs_for_replacement(prev_pos..cur_pos, 0);
             }
 
             // New text length, new cursor
@@ -610,10 +633,7 @@ impl TextStroke {
                 self.text.replace_range(cur_pos..next_pos, "");
 
                 // translate the text attributes
-                self.translate_attrs_after_cursor(
-                    cur_pos,
-                    -(next_pos as i32 - cur_pos as i32) + "".len() as i32,
-                );
+                self.adjust_attrs_for_replacement(cur_pos..next_pos, 0);
             }
 
             // New text length, new cursor
@@ -629,10 +649,7 @@ impl TextStroke {
             self.text.replace_range(prev_pos..cur_pos, "");
 
             // translate the text attributes
-            self.translate_attrs_after_cursor(
-                prev_pos,
-                prev_pos as i32 - cur_pos as i32 + "".len() as i32,
-            );
+            self.adjust_attrs_for_replacement(prev_pos..cur_pos, 0);
 
             // New text length, new cursor
             *cursor = GraphemeCursor::new(prev_pos, self.text.len(), true);
@@ -647,10 +664,7 @@ impl TextStroke {
             self.text.replace_range(cur_pos..next_pos, "");
 
             // translate the text attributes
-            self.translate_attrs_after_cursor(
-                cur_pos,
-                -(next_pos as i32 - cur_pos as i32) + "".len() as i32,
-            );
+            self.adjust_attrs_for_replacement(cur_pos..next_pos, 0);
 
             // New text length, new cursor
             *cursor = GraphemeCursor::new(cur_pos, self.text.len(), true);
@@ -685,51 +699,36 @@ impl TextStroke {
             true,
         );
 
-        self.translate_attrs_after_cursor(
-            cursor.cur_cursor(),
-            -(cursor_range.end as i32 - cursor_range.start as i32) + replace_text.len() as i32,
-        );
+        self.adjust_attrs_for_replacement(cursor_range, replace_text.len());
     }
 
-    /// Translate the ranged text attributes after the given cursor.
+    /// Move the ranged text attributes along with a replacement of the bytes in `replaced` by
+    /// `new_len` bytes, which also covers inserting and removing.
     ///
-    /// Overlapping ranges are extended / shrunk
-    fn translate_attrs_after_cursor(&mut self, from_pos: usize, offset: i32) {
-        for attr in self.text_style.ranged_text_attributes.iter_mut() {
-            if attr.range.start > from_pos {
-                if offset >= 0 {
-                    attr.range.start = attr
-                        .range
-                        .start
-                        .saturating_add(offset.unsigned_abs() as usize);
-                    attr.range.end = attr
-                        .range
-                        .end
-                        .saturating_add(offset.unsigned_abs() as usize);
-                } else {
-                    attr.range.start = attr
-                        .range
-                        .start
-                        .saturating_sub(offset.unsigned_abs() as usize);
-                    attr.range.end = attr
-                        .range
-                        .end
-                        .saturating_sub(offset.unsigned_abs() as usize);
-                }
-            } else if attr.range.end > from_pos {
-                if offset >= 0 {
-                    attr.range.end = attr
-                        .range
-                        .end
-                        .saturating_add(offset.unsigned_abs() as usize);
-                } else {
-                    attr.range.end = attr
-                        .range
-                        .end
-                        .saturating_sub(offset.unsigned_abs() as usize);
-                }
-            }
-        }
+    /// Text inserted where an attribute starts, or inside it, gets the attribute. Attributes
+    /// which lose all their text are removed.
+    fn adjust_attrs_for_replacement(&mut self, replaced: Range<usize>, new_len: usize) {
+        // Positions behind the replaced bytes keep their distance to them.
+        let behind = |pos: usize| (pos - replaced.len()).saturating_add(new_len);
+
+        self.text_style.ranged_text_attributes.retain_mut(|attr| {
+            let Range { start, end } = attr.range;
+            attr.range.start = if start <= replaced.start {
+                start
+            } else if start >= replaced.end {
+                behind(start)
+            } else {
+                replaced.start + new_len
+            };
+            attr.range.end = if end <= replaced.start {
+                end
+            } else if end >= replaced.end {
+                behind(end)
+            } else {
+                replaced.start
+            };
+            attr.range.start < attr.range.end
+        });
     }
 
     /// Remove all attributes in the given range.
@@ -941,14 +940,15 @@ impl TextStroke {
             let mut offset = line_metric.end_offset;
 
             // Move cursor in front of new line characters if they exist.
+            // `offset` counts bytes. Counting characters here put the cursor inside of one.
             if offset > line_metric.start_offset
-                && (self.text.chars().nth(offset - 1) == Some('\n'))
+                && self.text.as_bytes().get(offset - 1) == Some(&b'\n')
             {
                 offset -= 1;
             }
 
             if offset > line_metric.start_offset
-                && (self.text.chars().nth(offset - 1) == Some('\r'))
+                && self.text.as_bytes().get(offset - 1) == Some(&b'\r')
             {
                 offset -= 1;
             }
@@ -980,7 +980,7 @@ impl TextStroke {
                     lines[next_line].y_offset + lines[next_line].height * 0.5,
                 ));
 
-                cursor.set_cursor(hit_test_point.idx);
+                cursor.set_cursor(floor_char_boundary(&self.text, hit_test_point.idx));
             }
         }
     }
@@ -1006,7 +1006,7 @@ impl TextStroke {
                     lines[prev_line].y_offset + lines[prev_line].height * 0.5,
                 ));
 
-                cursor.set_cursor(hit_test_point.idx);
+                cursor.set_cursor(floor_char_boundary(&self.text, hit_test_point.idx));
             }
         }
     }

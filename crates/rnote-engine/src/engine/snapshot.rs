@@ -5,7 +5,6 @@ use crate::fileformats::{FileFormatLoader, rnoteformat, xoppformat};
 use crate::store::{ChronoComponent, StrokeKey};
 use crate::strokes::Stroke;
 use crate::{Camera, Document, Engine};
-use anyhow::Context;
 use futures::channel::oneshot;
 use p2d::math::Vector2;
 use serde::{Deserialize, Serialize};
@@ -32,6 +31,9 @@ pub struct EngineSnapshot {
     pub chrono_components: Arc<SecondaryMap<StrokeKey, Arc<ChronoComponent>>>,
     #[serde(rename = "chrono_counter")]
     pub chrono_counter: u32,
+    /// How many numbers of the file were unreadable and had to be replaced.
+    #[serde(skip)]
+    pub repaired_numbers: usize,
 }
 
 impl Default for EngineSnapshot {
@@ -42,6 +44,7 @@ impl Default for EngineSnapshot {
             stroke_components: Arc::new(SlotMap::with_key()),
             chrono_components: Arc::new(SecondaryMap::new()),
             chrono_counter: 0,
+            repaired_numbers: 0,
         }
     }
 }
@@ -54,11 +57,7 @@ impl EngineSnapshot {
         let (snapshot_sender, snapshot_receiver) = oneshot::channel::<anyhow::Result<Self>>();
 
         rayon::spawn(move || {
-            let result = || -> anyhow::Result<Self> {
-                let rnote_file = rnoteformat::RnoteFile::load_from_bytes(&bytes)
-                    .context("loading RnoteFile from bytes failed.")?;
-                Ok(ijson::from_value(&rnote_file.engine_snapshot)?)
-            };
+            let result = || rnoteformat::load_engine_snapshot(&bytes);
 
             if let Err(_data) = snapshot_sender.send(result()) {
                 error!(

@@ -6,7 +6,7 @@ use super::PenBehaviour;
 use super::PenStyle;
 use super::pensconfig::TypewriterConfig;
 use crate::engine::{EngineTask, EngineView, EngineViewMut};
-use crate::store::StrokeKey;
+use crate::store::{StrokeKey, StrokeStore};
 use crate::strokes::textstroke::{RangedTextAttribute, TextAttribute, TextStyle};
 use crate::strokes::{Stroke, TextStroke};
 use crate::{Camera, DrawableOnDoc, WidgetFlags};
@@ -80,6 +80,26 @@ pub struct Typewriter {
     pos: Option<Vector2>,
     blink_task_handle: Option<crate::tasks::PeriodicTaskHandle>,
     cursor_visible: bool,
+}
+
+/// The typewriter without its blink task, to discard pen input.
+pub(crate) struct TypewriterCheckpoint {
+    state: TypewriterState,
+    pos: Option<Vector2>,
+}
+
+impl Typewriter {
+    pub(crate) fn checkpoint(&self) -> TypewriterCheckpoint {
+        TypewriterCheckpoint {
+            state: self.state.clone(),
+            pos: self.pos,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, checkpoint: TypewriterCheckpoint) {
+        self.state = checkpoint.state;
+        self.pos = checkpoint.pos;
+    }
 }
 
 impl Default for Typewriter {
@@ -322,18 +342,16 @@ impl PenBehaviour for Typewriter {
 
     fn update_state(&mut self, engine_view: &mut EngineViewMut) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
+        self.revalidate(engine_view.store);
 
         match &mut self.state {
             TypewriterState::Idle | TypewriterState::Start(_) => {}
             TypewriterState::Modifying {
                 modify_state,
                 stroke_key,
-                cursor,
                 ..
             } => match modify_state {
-                ModifyState::Selecting {
-                    selection_cursor, ..
-                } => {
+                ModifyState::Selecting { .. } => {
                     if let Some(Stroke::TextStroke(textstroke)) =
                         engine_view.store.get_stroke_ref(*stroke_key)
                     {
@@ -356,8 +374,6 @@ impl PenBehaviour for Typewriter {
                                     .max_width()
                                     .unwrap_or(TypewriterConfig::TEXT_WIDTH_DEFAULT),
                             );
-                        update_cursors_for_textstroke(textstroke, cursor, Some(selection_cursor));
-
                         widget_flags.refresh_ui = true;
                     }
                 }
@@ -386,8 +402,6 @@ impl PenBehaviour for Typewriter {
                                     .max_width()
                                     .unwrap_or(TypewriterConfig::TEXT_WIDTH_DEFAULT),
                             );
-                        update_cursors_for_textstroke(textstroke, cursor, None);
-
                         widget_flags.refresh_ui = true;
                     }
                 }
@@ -405,6 +419,8 @@ impl PenBehaviour for Typewriter {
         now: Instant,
         engine_view: &mut EngineViewMut,
     ) -> (EventResult<PenProgress>, WidgetFlags) {
+        self.revalidate(engine_view.store);
+
         let (event_result, widget_flags) = match event {
             PenEvent::Down {
                 element,
@@ -454,8 +470,8 @@ impl PenBehaviour for Typewriter {
                             engine_view.store.get_stroke_ref(*stroke_key)
                         {
                             let selection_range = crate::utils::positive_range(
-                                cursor.cur_cursor(),
-                                selection_cursor.cur_cursor(),
+                                snap_index(&textstroke.text, cursor.cur_cursor()),
+                                snap_index(&textstroke.text, selection_cursor.cur_cursor()),
                             );
                             // Current selection as clipboard text
                             let selection_text = textstroke
@@ -488,6 +504,7 @@ impl PenBehaviour for Typewriter {
             oneshot::channel::<anyhow::Result<(Vec<(Vec<u8>, String)>, WidgetFlags)>>();
         let mut widget_flags = WidgetFlags::default();
         let mut clipboard_content = Vec::with_capacity(1);
+        self.revalidate(engine_view.store);
 
         match &mut self.state {
             TypewriterState::Idle | TypewriterState::Start(_) => {}
@@ -563,24 +580,22 @@ impl PenBehaviour for Typewriter {
     }
 }
 
-// Update the cursors to valid positions and new text length.
-fn update_cursors_for_textstroke(
-    textstroke: &TextStroke,
-    cursor: &mut GraphemeCursor,
-    selection_cursor: Option<&mut GraphemeCursor>,
-) {
-    *cursor = GraphemeCursor::new(
-        cursor.cur_cursor().min(textstroke.text.len()),
-        textstroke.text.len(),
-        true,
-    );
-    if let Some(selection_cursor) = selection_cursor {
-        *selection_cursor = GraphemeCursor::new(
-            selection_cursor.cur_cursor().min(textstroke.text.len()),
-            textstroke.text.len(),
-            true,
-        );
+/// `index` as a byte offset into `text`, moved forwards if it is not on a char boundary.
+///
+/// Cursors are byte offsets, the text below them can change at any time through undo and redo.
+/// A position between the chars of a grapheme stays where it is: typed text can join its
+/// neighbours, and the next char has to go after the one typed before it.
+fn snap_index(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index += 1;
     }
+    index
+}
+
+/// A cursor for `text` at the position of `cursor`, see [snap_index].
+fn clamped_cursor(text: &str, cursor: &GraphemeCursor) -> GraphemeCursor {
+    GraphemeCursor::new(snap_index(text, cursor.cur_cursor()), text.len(), true)
 }
 
 impl Typewriter {
@@ -608,6 +623,41 @@ impl Typewriter {
     /// Whether the typewriter handles text input.
     pub fn is_handling_text_input(&self) -> bool {
         !matches!(self.state, TypewriterState::Idle)
+    }
+
+    /// Fit the state to the text stroke as it is now. Call before using the cursors: undo, redo
+    /// and other commands change or remove the stroke underneath.
+    pub(crate) fn revalidate(&mut self, store: &StrokeStore) {
+        let TypewriterState::Modifying {
+            modify_state,
+            stroke_key,
+            cursor,
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let Some(Stroke::TextStroke(textstroke)) = store
+            .get_stroke_ref(*stroke_key)
+            .filter(|_| store.trashed(*stroke_key) != Some(true))
+        else {
+            self.state = TypewriterState::Idle;
+            return;
+        };
+        let text = &textstroke.text;
+        *cursor = clamped_cursor(text, cursor);
+        if let ModifyState::Selecting {
+            selection_cursor,
+            mode,
+            ..
+        } = modify_state
+        {
+            *selection_cursor = clamped_cursor(text, selection_cursor);
+            if let SelectionMode::Word(start, end) | SelectionMode::Line(start, end) = mode {
+                *start = snap_index(text, *start);
+                *end = snap_index(text, *end);
+            }
+        }
     }
 
     /// The range of the current selection, if available.
@@ -694,6 +744,8 @@ impl Typewriter {
             .typewriter_config
             .text_style
             .clone();
+
+        self.revalidate(engine_view.store);
 
         match &mut self.state {
             TypewriterState::Idle => {
@@ -826,6 +878,7 @@ impl Typewriter {
         F: FnOnce(&mut TextStyle),
     {
         let mut widget_flags = WidgetFlags::default();
+        self.revalidate(engine_view.store);
 
         if let TypewriterState::Modifying { stroke_key, .. } = &mut self.state
             && let Some(Stroke::TextStroke(textstroke)) =
@@ -853,6 +906,7 @@ impl Typewriter {
         engine_view: &mut EngineViewMut,
     ) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
+        self.revalidate(engine_view.store);
 
         if let Some((selection_range, stroke_key)) = self.selection_range()
             && let Some(Stroke::TextStroke(textstroke)) =
@@ -879,6 +933,7 @@ impl Typewriter {
         engine_view: &mut EngineViewMut,
     ) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
+        self.revalidate(engine_view.store);
 
         if let Some((selection_range, stroke_key)) = self.selection_range()
             && let Some(Stroke::TextStroke(textstroke)) =
@@ -906,6 +961,7 @@ impl Typewriter {
         engine_view: &mut EngineViewMut,
     ) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
+        self.revalidate(engine_view.store);
 
         if let Some((selection_range, stroke_key)) = self.selection_range()
             && let Some(Stroke::TextStroke(textstroke)) =
@@ -939,6 +995,7 @@ impl Typewriter {
         engine_view: &mut EngineViewMut,
     ) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
+        self.revalidate(engine_view.store);
 
         if let Some((selection_range, stroke_key)) = self.selection_range()
             && let Some(Stroke::TextStroke(textstroke)) =

@@ -3,6 +3,9 @@ targets = [
     "x86_64-unknown-linux-gnu",
     "x86_64-pc-windows-gnu",
     "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
 ]
 
 [licenses]
@@ -26,3 +29,8 @@ allow = [
 ]
 [advisories]
 unmaintained = 'workspace'
+ignore = [
+    # chrono is unmaintained, without a safe upgrade. Only rnote-engine uses it, for the date in
+    # exported file names. No vulnerability is known. Remove once replaced.
+    { id = "RUSTSEC-2026-0543", reason = "no safe upgrade, one use for a local date" },
+]

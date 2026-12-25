@@ -17,8 +17,8 @@ use p2d::glamx::DAffine2;
 use p2d::math::Vector2;
 use rnote_compose::Transformable;
 use rnote_compose::ext::AabbExt;
-use rnote_compose::penpath::Element;
-use rnote_compose::shapes::{Rectangle, Shapeable};
+use rnote_compose::penpath::{Element, Segment};
+use rnote_compose::shapes::{Rectangle, Shape, Shapeable};
 use rnote_compose::style::smooth::SmoothOptions;
 use rnote_compose::{Color, PenPath, Style};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,12 @@ pub enum Stroke {
 
 impl Content for Stroke {
     fn gen_svg(&self) -> Result<Svg, anyhow::Error> {
+        if !self.is_drawable() {
+            return Ok(Svg {
+                svg_data: String::new(),
+                bounds: self.bounds(),
+            });
+        }
         match self {
             Stroke::BrushStroke(brushstroke) => brushstroke.gen_svg(),
             Stroke::ShapeStroke(shapestroke) => shapestroke.gen_svg(),
@@ -55,6 +61,9 @@ impl Content for Stroke {
         viewport: Aabb,
         image_scale: f64,
     ) -> Result<GeneratedContentImages, anyhow::Error> {
+        if !self.is_drawable() {
+            return Ok(GeneratedContentImages::Full(vec![]));
+        }
         match self {
             Stroke::BrushStroke(brushstroke) => brushstroke.gen_images(viewport, image_scale),
             Stroke::ShapeStroke(shapestroke) => shapestroke.gen_images(viewport, image_scale),
@@ -69,6 +78,9 @@ impl Content for Stroke {
         cx: &mut impl piet::RenderContext,
         total_zoom: f64,
     ) -> anyhow::Result<()> {
+        if !self.is_drawable() {
+            return Ok(());
+        }
         match self {
             Stroke::BrushStroke(brushstroke) => brushstroke.draw_highlight(cx, total_zoom),
             Stroke::ShapeStroke(shapestroke) => shapestroke.draw_highlight(cx, total_zoom),
@@ -79,6 +91,10 @@ impl Content for Stroke {
     }
 
     fn update_geometry(&mut self) {
+        // computing hitboxes of huge shapes does not finish
+        if !self.is_drawable() {
+            return;
+        }
         match self {
             Stroke::BrushStroke(brushstroke) => brushstroke.update_geometry(),
             Stroke::ShapeStroke(shapestroke) => shapestroke.update_geometry(),
@@ -91,6 +107,9 @@ impl Content for Stroke {
 
 impl Drawable for Stroke {
     fn draw(&self, cx: &mut impl piet::RenderContext, image_scale: f64) -> anyhow::Result<()> {
+        if !self.is_drawable() {
+            return Ok(());
+        }
         match self {
             Stroke::BrushStroke(brushstroke) => brushstroke.draw(cx, image_scale),
             Stroke::ShapeStroke(shapestroke) => shapestroke.draw(cx, image_scale),
@@ -101,6 +120,9 @@ impl Drawable for Stroke {
     }
 
     fn draw_to_cairo(&self, cx: &cairo::Context, image_scale: f64) -> anyhow::Result<()> {
+        if !self.is_drawable() {
+            return Ok(());
+        }
         match self {
             Stroke::BrushStroke(brushstroke) => brushstroke.draw_to_cairo(cx, image_scale),
             Stroke::ShapeStroke(shapestroke) => shapestroke.draw_to_cairo(cx, image_scale),
@@ -113,16 +135,22 @@ impl Drawable for Stroke {
 
 impl Shapeable for Stroke {
     fn bounds(&self) -> Aabb {
+        if !self.is_drawable() {
+            return Aabb::new(Vector2::ZERO, Vector2::ZERO);
+        }
         match self {
-            Self::BrushStroke(brushstroke) => brushstroke.bounds(),
-            Self::ShapeStroke(shapestroke) => shapestroke.bounds(),
-            Self::TextStroke(textstroke) => textstroke.bounds(),
-            Self::VectorImage(vectorimage) => vectorimage.bounds(),
-            Self::BitmapImage(bitmapimage) => bitmapimage.bounds(),
+            Stroke::BrushStroke(brushstroke) => brushstroke.bounds(),
+            Stroke::ShapeStroke(shapestroke) => shapestroke.bounds(),
+            Stroke::TextStroke(textstroke) => textstroke.bounds(),
+            Stroke::VectorImage(vectorimage) => vectorimage.bounds(),
+            Stroke::BitmapImage(bitmapimage) => bitmapimage.bounds(),
         }
     }
 
     fn hitboxes(&self) -> Vec<Aabb> {
+        if !self.is_drawable() {
+            return vec![];
+        }
         match self {
             Self::BrushStroke(brushstroke) => brushstroke.hitboxes(),
             Self::ShapeStroke(shapestroke) => shapestroke.hitboxes(),
@@ -133,6 +161,9 @@ impl Shapeable for Stroke {
     }
 
     fn outline_path(&self) -> kurbo::BezPath {
+        if !self.is_drawable() {
+            return kurbo::BezPath::new();
+        }
         match self {
             Self::BrushStroke(brushstroke) => brushstroke.outline_path(),
             Self::ShapeStroke(shapestroke) => shapestroke.outline_path(),
@@ -145,6 +176,9 @@ impl Shapeable for Stroke {
 
 impl Transformable for Stroke {
     fn translate(&mut self, offset: Vector2) {
+        if !self.is_drawable() {
+            return;
+        }
         match self {
             Self::BrushStroke(brushstroke) => {
                 brushstroke.translate(offset);
@@ -165,6 +199,9 @@ impl Transformable for Stroke {
     }
 
     fn rotate(&mut self, angle: f64, center: Vector2) {
+        if !self.is_drawable() {
+            return;
+        }
         match self {
             Self::BrushStroke(brushstroke) => {
                 brushstroke.rotate(angle, center);
@@ -185,6 +222,9 @@ impl Transformable for Stroke {
     }
 
     fn scale(&mut self, scale: Vector2) {
+        if !self.is_drawable() {
+            return;
+        }
         match self {
             Self::BrushStroke(brushstroke) => {
                 brushstroke.scale(scale);
@@ -205,7 +245,123 @@ impl Transformable for Stroke {
     }
 }
 
+/// Coordinates, sizes and stroke widths beyond these are not drawn. Files can hold any number.
+const MAX_COORDINATE: f64 = 1e7;
+pub(crate) const MAX_STROKE_WIDTH: f64 = 1e4;
+
+fn sane_point(point: Vector2) -> bool {
+    // false for NaN
+    point.x.abs() <= MAX_COORDINATE && point.y.abs() <= MAX_COORDINATE
+}
+
+/// A box of the given half extents, centered on the origin and then transformed.
+///
+/// The half extents of a rectangle dragged up or to the left are negative.
+fn sane_box(half_extents: Vector2, affine: &DAffine2) -> bool {
+    let matrix = affine.matrix2;
+    let half_extents = half_extents.abs();
+    let reach = matrix.x_axis.abs() * half_extents.x
+        + matrix.y_axis.abs() * half_extents.y
+        + affine.translation.abs();
+    sane_point(half_extents)
+        && sane_point(reach)
+        && matrix.x_axis.abs().max_element() <= MAX_COORDINATE
+        && matrix.y_axis.abs().max_element() <= MAX_COORDINATE
+        && matrix.determinant().abs() >= 1e-12
+}
+
+fn sane_rectangle(rectangle: &Rectangle) -> bool {
+    sane_box(rectangle.cuboid.half_extents, &rectangle.affine)
+}
+
+fn sane_image(image: &Image) -> bool {
+    let bytes = u64::from(image.pixel_width) * u64::from(image.pixel_height) * 4;
+    image.pixel_width > 0
+        && image.pixel_height > 0
+        && image.data.len() as u64 == bytes
+        && sane_rectangle(&image.rectangle)
+}
+
+pub(crate) fn sane_size(size: f64) -> bool {
+    size > 0.0 && size <= MAX_STROKE_WIDTH
+}
+
 impl Stroke {
+    /// Whether the numbers of the stroke are such that it can be drawn and moved. Strokes that are
+    /// not stay in the document as they are.
+    ///
+    /// Cheap, as it is asked before every use of the stroke.
+    pub fn is_drawable(&self) -> bool {
+        let width = |style: &Style| {
+            (0.0..=MAX_STROKE_WIDTH).contains(&style.stroke_width())
+                // far more dots than the default of 5 take gigabytes
+                && match style {
+                    Style::Textured(options) => options.density <= 1e3,
+                    _ => true,
+                }
+        };
+        match self {
+            Stroke::BrushStroke(brushstroke) => {
+                // pressure scales the width, and is 0 to 1 from any pen
+                let element = |element: &Element| {
+                    sane_point(element.pos) && (0.0..=100.0).contains(&element.pressure)
+                };
+                width(&brushstroke.style)
+                    && element(&brushstroke.path.start)
+                    && brushstroke
+                        .path
+                        .segments
+                        .iter()
+                        .all(|segment| match segment {
+                            Segment::LineTo { end } => element(end),
+                            Segment::QuadBezTo { cp, end } => sane_point(*cp) && element(end),
+                            Segment::CubBezTo { cp1, cp2, end } => {
+                                sane_point(*cp1) && sane_point(*cp2) && element(end)
+                            }
+                        })
+            }
+            Stroke::ShapeStroke(shapestroke) => {
+                width(&shapestroke.style)
+                    && match &shapestroke.shape {
+                        Shape::Arrow(arrow) => sane_point(arrow.start) && sane_point(arrow.tip),
+                        Shape::Line(line) => sane_point(line.start) && sane_point(line.end),
+                        Shape::Rectangle(rectangle) => sane_rectangle(rectangle),
+                        Shape::Ellipse(ellipse) => sane_box(ellipse.radii, &ellipse.affine),
+                        Shape::QuadraticBezier(q) => {
+                            [q.start, q.cp, q.end].into_iter().all(sane_point)
+                        }
+                        Shape::CubicBezier(c) => {
+                            [c.start, c.cp1, c.cp2, c.end].into_iter().all(sane_point)
+                        }
+                        Shape::Polyline(p) => {
+                            sane_point(p.start) && p.path.iter().copied().all(sane_point)
+                        }
+                        Shape::Polygon(p) => {
+                            sane_point(p.start) && p.path.iter().copied().all(sane_point)
+                        }
+                    }
+            }
+            Stroke::TextStroke(textstroke) => {
+                let style = &textstroke.text_style;
+                sane_box(Vector2::ZERO, &textstroke.affine)
+                    && sane_size(style.font_size)
+                    && style
+                        .max_width()
+                        .is_none_or(|w| (0.0..=MAX_COORDINATE).contains(&w))
+            }
+            Stroke::VectorImage(vectorimage) => {
+                let size = vectorimage.intrinsic_size;
+                size.x > 0.0
+                    && size.y > 0.0
+                    && sane_point(size)
+                    && sane_rectangle(&vectorimage.rectangle)
+            }
+            Stroke::BitmapImage(bitmapimage) => {
+                sane_image(&bitmapimage.image) && sane_rectangle(&bitmapimage.rectangle)
+            }
+        }
+    }
+
     /// The default offset in surface coords when importing a stroke.
     pub const IMPORT_OFFSET_DEFAULT: Vector2 = Vector2::splat(32.);
 
@@ -358,7 +514,7 @@ impl Stroke {
         // extract the maximum width ( the widths in xournal++'s format are not relative to the stroke width).
         let max_width = widths.iter().cloned().reduce(f64::max);
 
-        if let Some(max_width) = max_width {
+        if let Some(max_width) = max_width.filter(|&w| w > 0.0) {
             // the stroke width in rnote needs to be the maximum of all widths
             stroke_width = max_width;
 
@@ -367,7 +523,7 @@ impl Stroke {
                 .iter_mut()
                 .for_each(|coord_width| *coord_width /= max_width);
         } else {
-            // If there are no coordinate widths, we fill the widths vector with pressure 1.0 for a constant width stroke.
+            // If there are no coordinate widths, or all of them are zero, we fill the widths vector with pressure 1.0 for a constant width stroke.
             widths = (0..coords.len()).map(|_| 1.0).collect();
         };
 
@@ -454,6 +610,10 @@ impl Stroke {
     }
 
     pub fn into_xopp(self, current_dpi: f64) -> Option<xoppformat::XoppStrokeType> {
+        if !self.is_drawable() {
+            return None;
+        }
+
         match self {
             Stroke::BrushStroke(brushstroke) => {
                 let (stroke_width, color): (f64, XoppColor) = match &brushstroke.style {

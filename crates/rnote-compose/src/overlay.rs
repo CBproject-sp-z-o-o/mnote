@@ -12,6 +12,8 @@ use piet::{
     RenderContext, StrokeStyle, TextLayout,
 };
 use piet_cairo::{CairoText, CairoTextLayout, cairo};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The tolerance used when flattening shapes into bezier paths.
 const PATH_TOLERANCE: f64 = 0.01;
@@ -53,6 +55,50 @@ pub struct Raster {
     pub transform: Affine,
 }
 
+/// Items that move together, such as the highlight of a selection.
+///
+/// The items are the same for as long as `id` is, only `transform` changes. So a host can turn
+/// them into its own drawing objects once per id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemGroup {
+    /// Unique for the content of `items`, across the process.
+    pub id: u64,
+    /// The items, in the coordinate space of the group. They contain no groups.
+    pub items: Arc<Vec<DisplayItem>>,
+    /// Maps the group space to the recorded space.
+    ///
+    /// It applies to the paths (and raster transforms) only. Stroke widths and dashes are
+    /// lengths of the recorded space, they are not transformed.
+    pub transform: Affine,
+}
+
+impl ItemGroup {
+    /// A group with a new id.
+    pub fn new(items: Vec<DisplayItem>) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: COUNTER.fetch_add(1, Ordering::Relaxed),
+            items: Arc::new(items),
+            transform: Affine::IDENTITY,
+        }
+    }
+
+    /// The items with `transform` applied, for hosts that draw them one by one.
+    pub fn flattened(&self) -> impl Iterator<Item = DisplayItem> {
+        self.items.iter().map(|item| {
+            let mut item = item.clone();
+            match &mut item {
+                DisplayItem::Fill { path, .. }
+                | DisplayItem::Stroke { path, .. }
+                | DisplayItem::ClipPush { path } => path.apply_affine(self.transform),
+                DisplayItem::Raster(raster) => raster.transform = self.transform * raster.transform,
+                DisplayItem::ClipPop | DisplayItem::Group(_) => {}
+            }
+            item
+        })
+    }
+}
+
 /// An item of the display list, drawn in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DisplayItem {
@@ -83,6 +129,8 @@ pub enum DisplayItem {
     ClipPop,
     /// Draw a bitmap.
     Raster(Raster),
+    /// Draw the items of a group.
+    Group(ItemGroup),
 }
 
 /// An image made through the recorder.
@@ -154,6 +202,12 @@ impl OverlayRecorder {
         while self.restore().is_ok() {}
         self.pop_clips(0);
         self.items
+    }
+
+    /// Record a group of items.
+    pub fn group(&mut self, mut group: ItemGroup) {
+        group.transform = self.state.transform * group.transform;
+        self.items.push(DisplayItem::Group(group));
     }
 
     fn pop_clips(&mut self, down_to: usize) {

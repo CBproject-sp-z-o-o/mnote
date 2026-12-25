@@ -3,6 +3,7 @@ members = [
     "crates/rnote-compose",
     "crates/rnote-engine",
     "crates/rnote-cli",
+    "crates/mnote-ffi",
 ]
 resolver = "2"
 
@@ -73,7 +74,7 @@ roxmltree = "0.21.1"
 rstar = "0.14.0"
 semver = { version = "1.0", features = ["serde"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["raw_value"] }
 slotmap = { version = "1.1", features = ["serde"] }
 smol = "2.0"
 svg = "0.18.0"

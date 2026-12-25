@@ -40,24 +40,25 @@ impl Shapeable for PenPath {
                     prev = *end;
                 }
                 Segment::QuadBezTo { cp, end } => {
-                    let quadbez = QuadraticBezier {
-                        start: prev.pos,
-                        cp: *cp,
-                        end: end.pos,
-                    };
+                    // The curve itself, building a path of it would allocate for every segment.
+                    let quadbez = kurbo::QuadBez::new(
+                        prev.pos.to_kurbo_point(),
+                        cp.to_kurbo_point(),
+                        end.pos.to_kurbo_point(),
+                    );
 
-                    bounds.merge(&quadbez.outline_path().bounding_box().bounds_to_p2d_aabb());
+                    bounds.merge(&quadbez.bounds_to_p2d_aabb());
                     prev = *end;
                 }
                 Segment::CubBezTo { cp1, cp2, end } => {
-                    let cubbez = CubicBezier {
-                        start: prev.pos,
-                        cp1: *cp1,
-                        cp2: *cp2,
-                        end: end.pos,
-                    };
+                    let cubbez = kurbo::CubicBez::new(
+                        prev.pos.to_kurbo_point(),
+                        cp1.to_kurbo_point(),
+                        cp2.to_kurbo_point(),
+                        end.pos.to_kurbo_point(),
+                    );
 
-                    bounds.merge(&cubbez.outline_path().bounding_box().bounds_to_p2d_aabb());
+                    bounds.merge(&cubbez.bounds_to_p2d_aabb());
                     prev = *end;
                 }
             }

@@ -1,0 +1,46 @@
+[package]
+name = "mnote-ffi"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["staticlib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+# Lets the app crash a document on purpose. Never in a release, see tools/build-xcframework.sh.
+test-hooks = []
+
+[dependencies]
+rnote-compose = { workspace = true }
+rnote-engine = { workspace = true }
+anyhow = { workspace = true }
+flate2 = { workspace = true }
+futures = { workspace = true }
+glib = { workspace = true }
+image = { workspace = true }
+kurbo = { workspace = true }
+libc = "0.2"
+parry2d-f64 = { workspace = true }
+piet = { workspace = true }
+rayon = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+uniffi = "=0.33.0"
+
+[dev-dependencies]
+# The tests of this crate use the hooks.
+mnote-ffi = { path = ".", features = ["test-hooks"] }
+rnote-engine = { workspace = true }
+cairo-rs = { workspace = true }

@@ -42,6 +42,16 @@ pub struct Tools {
     laser_tool: LaserTool,
 }
 
+impl Tools {
+    /// End what the current pen input is doing. Earlier laser strokes keep fading.
+    pub(crate) fn discard_input(&mut self) {
+        self.verticalspace_tool = Default::default();
+        self.offsetcamera_tool = Default::default();
+        self.zoom_tool = Default::default();
+        self.laser_tool.discard_input();
+    }
+}
+
 impl PenBehaviour for Tools {
     fn init(&mut self, _engine_view: &EngineView) -> WidgetFlags {
         WidgetFlags::default()

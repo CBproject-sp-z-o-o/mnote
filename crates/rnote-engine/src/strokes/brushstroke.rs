@@ -213,10 +213,8 @@ impl Drawable for BrushStroke {
 
         match &self.style {
             Style::Smooth(options) => self.path.draw_composed(cx, options),
-            Style::Rough(_) => {
-                // Rough style currently unsupported for pen paths
-                unimplemented!()
-            }
+            // Rough style is unsupported for pen paths
+            Style::Rough(_) => {}
             Style::Textured(options) => self.path.draw_composed(cx, options),
         };
 
@@ -229,7 +227,7 @@ impl Shapeable for BrushStroke {
     fn bounds(&self) -> Aabb {
         match &self.style {
             Style::Smooth(options) => self.path.composed_bounds(options),
-            Style::Rough(_options) => unimplemented!(),
+            Style::Rough(options) => self.path.bounds().loosened(options.stroke_width.max(0.0)),
             Style::Textured(options) => self.path.composed_bounds(options),
         }
     }
@@ -254,8 +252,12 @@ impl Transformable for BrushStroke {
         self.path.scale(scale);
         // Using the geometric mean behaves the best when scaling non-uniformly.
         let scale_scalar = (scale[0] * scale[1]).sqrt();
-        self.style
-            .set_stroke_width(self.style.stroke_width() * scale_scalar);
+        // Many resizes must not end at a width which hides the stroke.
+        let width = self.style.stroke_width() * scale_scalar;
+        if width.is_finite() {
+            self.style
+                .set_stroke_width(width.min(super::stroke::MAX_STROKE_WIDTH));
+        }
     }
 }
 
@@ -299,7 +301,7 @@ impl BrushStroke {
         self.path
             .hitboxes()
             .into_iter()
-            .map(|hb| hb.loosened(stroke_width * 0.5))
+            .map(|hb| hb.loosened(stroke_width.max(0.0) * 0.5))
             .collect()
     }
 

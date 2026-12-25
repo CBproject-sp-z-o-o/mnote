@@ -1,11 +1,12 @@
 // Imports
 use super::render_comp::RenderCompState;
-use super::{StrokeKey, StrokeStore};
+use super::{StrokeKey, StrokeStore, edit_pool};
 use crate::strokes::Stroke;
 use crate::strokes::content::GeneratedContentImages;
 use p2d::bounding_volume::{Aabb, BoundingVolume};
 use p2d::math::Vector2;
-use rnote_compose::shapes::Shapeable;
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use rnote_compose::Transformable;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -47,6 +48,9 @@ impl StrokeStore {
 
     /// Set if the stroke is currently selected.
     pub(crate) fn set_selected(&mut self, key: StrokeKey, selected: bool) {
+        if selected && self.undrawable.contains(&key) {
+            return;
+        }
         if let Some(selection_comp) = Arc::make_mut(&mut self.selection_components)
             .get_mut(key)
             .map(Arc::make_mut)
@@ -101,11 +105,24 @@ impl StrokeStore {
         let old_selected = self.selection_keys_as_rendered();
         self.set_selected_keys(&old_selected, false);
 
+        // Offsetting the new strokes to make the duplication apparent.
+        let strokes = self.get_strokes_ref(&old_selected);
+        let duplicates = edit_pool().install(|| {
+            strokes
+                .into_par_iter()
+                .map(|stroke| {
+                    let mut duplicate = stroke.clone();
+                    duplicate.translate(Stroke::IMPORT_OFFSET_DEFAULT);
+                    duplicate
+                })
+                .collect::<Vec<Stroke>>()
+        });
+
         let new_selected = old_selected
             .iter()
-            .filter_map(|&old_key| {
-                let new_key =
-                    self.insert_stroke((**self.stroke_components.get(old_key)?).clone(), None);
+            .zip(duplicates)
+            .map(|(&old_key, duplicate)| {
+                let new_key = self.insert_stroke_unindexed(duplicate, None);
                 self.set_selected(new_key, true);
 
                 // duplicate and insert the render images of the old stroke to avoid flickering
@@ -123,12 +140,11 @@ impl StrokeStore {
                         );
                     }
                 }
-                Some(new_key)
+                new_key
             })
             .collect::<Vec<StrokeKey>>();
 
-        // Offsetting the new selected stroke to make the duplication apparent
-        self.translate_strokes(&new_selected, Stroke::IMPORT_OFFSET_DEFAULT);
+        self.index_strokes(&new_selected);
         self.translate_strokes_images(&new_selected, Stroke::IMPORT_OFFSET_DEFAULT);
 
         new_selected
@@ -157,8 +173,7 @@ impl StrokeStore {
         let mut keys = keys
             .into_iter()
             .filter_map(|(key, _)| {
-                let stroke = self.stroke_components.get(key)?;
-                let extents = stroke.bounds().extents();
+                let extents = self.stroke_bounds(key)?.extents();
                 if extents[0] * scale[0] > MIN_SIZE || extents[1] * scale[1] > MIN_SIZE {
                     return Some(key);
                 }

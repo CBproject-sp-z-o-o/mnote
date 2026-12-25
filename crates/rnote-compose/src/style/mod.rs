@@ -16,12 +16,14 @@ use self::smooth::SmoothOptions;
 use self::textured::TexturedOptions;
 
 // Imports
+use crate::shapes::Shapeable;
 use crate::shapes::{
     Arrow, CubicBezier, Ellipse, Line, Polygon, Polyline, QuadraticBezier, Rectangle,
 };
 use crate::{Color, PenPath, Shape};
 use anyhow::Context;
 pub use composer::Composer;
+use p2d::bounding_volume::BoundingVolume;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,7 +144,7 @@ impl Composer<Style> for Arrow {
         match options {
             Style::Smooth(options) => self.composed_bounds(options),
             Style::Rough(options) => self.composed_bounds(options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(options) => self.bounds().loosened(options.stroke_width.max(0.0)),
         }
     }
 
@@ -150,7 +152,7 @@ impl Composer<Style> for Arrow {
         match options {
             Style::Smooth(options) => self.draw_composed(cx, options),
             Style::Rough(options) => self.draw_composed(cx, options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(_) => {}
         }
     }
 }
@@ -160,7 +162,7 @@ impl Composer<Style> for Rectangle {
         match options {
             Style::Smooth(options) => self.composed_bounds(options),
             Style::Rough(options) => self.composed_bounds(options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(options) => self.bounds().loosened(options.stroke_width.max(0.0)),
         }
     }
 
@@ -168,7 +170,7 @@ impl Composer<Style> for Rectangle {
         match options {
             Style::Smooth(options) => self.draw_composed(cx, options),
             Style::Rough(options) => self.draw_composed(cx, options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(_) => {}
         }
     }
 }
@@ -178,7 +180,7 @@ impl Composer<Style> for Ellipse {
         match options {
             Style::Smooth(options) => self.composed_bounds(options),
             Style::Rough(options) => self.composed_bounds(options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(options) => self.bounds().loosened(options.stroke_width.max(0.0)),
         }
     }
 
@@ -186,7 +188,7 @@ impl Composer<Style> for Ellipse {
         match options {
             Style::Smooth(options) => self.draw_composed(cx, options),
             Style::Rough(options) => self.draw_composed(cx, options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(_) => {}
         }
     }
 }
@@ -196,7 +198,7 @@ impl Composer<Style> for QuadraticBezier {
         match options {
             Style::Smooth(options) => self.composed_bounds(options),
             Style::Rough(options) => self.composed_bounds(options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(options) => self.bounds().loosened(options.stroke_width.max(0.0)),
         }
     }
 
@@ -204,7 +206,7 @@ impl Composer<Style> for QuadraticBezier {
         match options {
             Style::Smooth(options) => self.draw_composed(cx, options),
             Style::Rough(options) => self.draw_composed(cx, options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(_) => {}
         }
     }
 }
@@ -214,7 +216,7 @@ impl Composer<Style> for CubicBezier {
         match options {
             Style::Smooth(options) => self.composed_bounds(options),
             Style::Rough(options) => self.composed_bounds(options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(options) => self.bounds().loosened(options.stroke_width.max(0.0)),
         }
     }
 
@@ -222,7 +224,7 @@ impl Composer<Style> for CubicBezier {
         match options {
             Style::Smooth(options) => self.draw_composed(cx, options),
             Style::Rough(options) => self.draw_composed(cx, options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(_) => {}
         }
     }
 }
@@ -232,7 +234,7 @@ impl Composer<Style> for Polyline {
         match options {
             Style::Smooth(options) => self.composed_bounds(options),
             Style::Rough(options) => self.composed_bounds(options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(options) => self.bounds().loosened(options.stroke_width.max(0.0)),
         }
     }
 
@@ -240,7 +242,7 @@ impl Composer<Style> for Polyline {
         match options {
             Style::Smooth(options) => self.draw_composed(cx, options),
             Style::Rough(options) => self.draw_composed(cx, options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(_) => {}
         }
     }
 }
@@ -250,7 +252,7 @@ impl Composer<Style> for Polygon {
         match options {
             Style::Smooth(options) => self.composed_bounds(options),
             Style::Rough(options) => self.composed_bounds(options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(options) => self.bounds().loosened(options.stroke_width.max(0.0)),
         }
     }
 
@@ -258,7 +260,7 @@ impl Composer<Style> for Polygon {
         match options {
             Style::Smooth(options) => self.draw_composed(cx, options),
             Style::Rough(options) => self.draw_composed(cx, options),
-            Style::Textured(_options) => unimplemented!(),
+            Style::Textured(_) => {}
         }
     }
 }
@@ -267,7 +269,7 @@ impl Composer<Style> for PenPath {
     fn composed_bounds(&self, options: &Style) -> p2d::bounding_volume::Aabb {
         match options {
             Style::Smooth(options) => self.composed_bounds(options),
-            Style::Rough(_) => unimplemented!(),
+            Style::Rough(options) => self.bounds().loosened(options.stroke_width.max(0.0)),
             Style::Textured(options) => self.composed_bounds(options),
         }
     }
@@ -275,7 +277,7 @@ impl Composer<Style> for PenPath {
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &Style) {
         match options {
             Style::Smooth(options) => self.draw_composed(cx, options),
-            Style::Rough(_) => unimplemented!(),
+            Style::Rough(_) => {}
             Style::Textured(options) => self.draw_composed(cx, options),
         }
     }

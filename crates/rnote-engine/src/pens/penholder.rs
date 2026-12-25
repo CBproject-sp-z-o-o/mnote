@@ -1,4 +1,5 @@
 // Imports
+use super::PenCheckpoint;
 use super::penmode::PenModeState;
 use super::shortcuts::ShortcutMode;
 use super::{
@@ -8,6 +9,7 @@ use crate::DrawableOnDoc;
 use crate::camera::NudgeDirection;
 use crate::engine::{EngineView, EngineViewMut};
 use crate::pens::shortcuts::ShortcutAction;
+use crate::store::{DocumentGeometry, StoreCheckpoint, StrokeKey};
 use crate::widgetflags::WidgetFlags;
 use futures::channel::oneshot;
 use p2d::bounding_volume::Aabb;
@@ -15,6 +17,7 @@ use p2d::math::Vector2;
 use piet::RenderContext;
 use rnote_compose::eventresult::EventPropagation;
 use rnote_compose::penevent::{KeyboardKey, ModifierKey, PenEvent, PenProgress, ShortcutKey};
+use rnote_compose::penpath::Element;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -46,6 +49,25 @@ pub struct PenHolder {
     toggle_pen_style: Option<PenStyle>,
     #[serde(skip)]
     prev_shortcut_key: Option<ShortcutKey>,
+    /// Set while the pen touches: from pen down until pen up, cancel or hovering.
+    #[serde(skip)]
+    input_checkpoint: Option<InputCheckpoint>,
+    /// The stroke that was being drawn when the pen was reinstalled, for example by a paste.
+    #[serde(skip)]
+    interrupted_stroke: Option<StrokeKey>,
+}
+
+#[derive(Debug)]
+struct InputCheckpoint {
+    store: StoreCheckpoint,
+    document: DocumentGeometry,
+    camera_offset: Vector2,
+    /// Where the pen itself left the camera. Anything else was moved by the user.
+    camera_offset_by_pen: Vector2,
+    pen: PenCheckpoint,
+    progress: PenProgress,
+    /// Where the pen last touched.
+    last_contact: Element,
 }
 
 impl Default for PenHolder {
@@ -58,6 +80,8 @@ impl Default for PenHolder {
             progress: PenProgress::Idle,
             toggle_pen_style: None,
             prev_shortcut_key: None,
+            input_checkpoint: None,
+            interrupted_stroke: None,
         }
     }
 }
@@ -169,6 +193,13 @@ impl PenHolder {
 
     /// Reinstall the pen for the current style.
     pub fn reinstall_pen_current_style(&mut self, engine_view: &mut EngineViewMut) -> WidgetFlags {
+        // Cancel finishes the stroke being drawn. Remember it, in case it gets discarded.
+        if self.input_checkpoint.take().is_some()
+            && let Pen::Brush(brush) = &self.current_pen
+        {
+            self.interrupted_stroke = brush.stroke_in_progress();
+        }
+
         // first cancel the current pen
         let (_, mut widget_flags) =
             self.current_pen
@@ -205,6 +236,8 @@ impl PenHolder {
             widget_flags |= self.change_pen_mode(pen_mode, engine_view);
         }
 
+        widget_flags |= self.track_input(&event, now, engine_view);
+
         // Handle the event with the current pen
         let (mut event_result, wf) = self
             .current_pen
@@ -217,6 +250,10 @@ impl PenHolder {
             widget_flags |= wf;
         }
 
+        if let Some(checkpoint) = &mut self.input_checkpoint {
+            checkpoint.camera_offset_by_pen = engine_view.camera.offset();
+        }
+
         // Report the current text input state.
         widget_flags.enable_text_input = Some(self.is_handling_text_input());
 
@@ -226,6 +263,132 @@ impl PenHolder {
         widget_flags.redraw = true;
 
         (event_result.propagate, widget_flags)
+    }
+
+    /// Keep what is needed to discard the input in progress.
+    ///
+    /// An input ends with pen up, cancel, or with the pen seen hovering, as then it was lifted.
+    fn track_input(
+        &mut self,
+        event: &PenEvent,
+        now: Instant,
+        engine_view: &mut EngineViewMut,
+    ) -> WidgetFlags {
+        let mut widget_flags = WidgetFlags::default();
+
+        match event {
+            PenEvent::Down { element, .. } => {
+                if let Some(checkpoint) = &mut self.input_checkpoint {
+                    checkpoint.last_contact = *element;
+                } else {
+                    let camera_offset = engine_view.camera.offset();
+                    self.interrupted_stroke = None;
+                    self.input_checkpoint = Some(InputCheckpoint {
+                        store: engine_view.store.checkpoint(),
+                        document: DocumentGeometry::from(&*engine_view.document),
+                        camera_offset,
+                        camera_offset_by_pen: camera_offset,
+                        pen: self.current_pen.checkpoint(),
+                        progress: self.progress,
+                        last_contact: *element,
+                    });
+                }
+            }
+            PenEvent::Up { .. } | PenEvent::Cancel => {
+                self.input_checkpoint = None;
+                self.interrupted_stroke = None;
+            }
+            PenEvent::Proximity { modifier_keys, .. } => {
+                self.interrupted_stroke = None;
+                // These pens would otherwise keep the input open and record it some time later.
+                // Finish it where the pen last touched, not where it hovers now.
+                if let Some(checkpoint) = self.input_checkpoint.take()
+                    && matches!(
+                        self.current_pen,
+                        Pen::Brush(_) | Pen::Eraser(_) | Pen::Tools(_)
+                    )
+                {
+                    let up = PenEvent::Up {
+                        element: checkpoint.last_contact,
+                        modifier_keys: modifier_keys.clone(),
+                    };
+                    let (event_result, wf) = self.current_pen.handle_event(up, now, engine_view);
+                    widget_flags |=
+                        wf | self.handle_pen_progress(event_result.progress, engine_view);
+                }
+            }
+            PenEvent::KeyPressed { .. } | PenEvent::Text { .. } => {}
+        }
+
+        widget_flags
+    }
+
+    /// Undo what the pen input since the last pen down did. See [crate::Engine::discard_current_input].
+    pub(crate) fn discard_current_input(&mut self, engine_view: &mut EngineViewMut) -> WidgetFlags {
+        let mut widget_flags = WidgetFlags::default();
+        let Some(checkpoint) = self.input_checkpoint.take() else {
+            if let Some(key) = self.interrupted_stroke.take() {
+                widget_flags |= self.purge_stroke(key, engine_view);
+            }
+            return widget_flags;
+        };
+
+        // Something else was recorded or undone during the input: that stays. Only the stroke being
+        // drawn is removed and the pen reset.
+        if !engine_view.store.checkpoint_is_current(&checkpoint.store) {
+            if let Pen::Brush(brush) = &mut self.current_pen
+                && let Some(key) = brush.stroke_in_progress()
+            {
+                *brush = Default::default();
+                widget_flags |= self.purge_stroke(key, engine_view);
+            }
+            widget_flags |= self.reinstall_pen_current_style(engine_view);
+            widget_flags.redraw = true;
+            return widget_flags;
+        }
+
+        engine_view.store.restore_checkpoint(checkpoint.store);
+        self.current_pen.restore(checkpoint.pen);
+        self.progress = checkpoint.progress;
+
+        let geometry = checkpoint.document;
+        let document = &mut *engine_view.document;
+        if geometry.layout == document.config.layout
+            && geometry.format_size == document.config.format.size()
+            && geometry != DocumentGeometry::from(&*document)
+        {
+            document.x = geometry.x;
+            document.y = geometry.y;
+            document.width = geometry.width;
+            document.height = geometry.height;
+            widget_flags.resize = true;
+        }
+        if engine_view.camera.offset() == checkpoint.camera_offset_by_pen
+            && checkpoint.camera_offset_by_pen != checkpoint.camera_offset
+        {
+            engine_view.camera.restore_offset(checkpoint.camera_offset);
+            widget_flags.view_modified = true;
+        }
+
+        widget_flags |= self.current_pen.update_state(engine_view);
+        engine_view.store.regenerate_rendering_in_viewport_threaded(
+            engine_view.tasks_tx.clone(),
+            false,
+            engine_view.camera.viewport(),
+            engine_view.camera.image_scale(),
+        );
+
+        widget_flags.enable_text_input = Some(self.is_handling_text_input());
+        widget_flags.redraw = true;
+        widget_flags
+    }
+
+    /// Remove a stroke that was never meant to be there, also from the undo history.
+    fn purge_stroke(&mut self, key: StrokeKey, engine_view: &mut EngineViewMut) -> WidgetFlags {
+        let mut widget_flags = engine_view.store.purge_stroke(key);
+        widget_flags |= self.current_pen.update_state(engine_view);
+        widget_flags.redraw = true;
+        widget_flags
     }
 
     /// Handle a requested animation frame.

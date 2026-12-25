@@ -43,6 +43,17 @@ impl Default for Brush {
     }
 }
 
+impl Brush {
+    pub(crate) fn stroke_in_progress(&self) -> Option<StrokeKey> {
+        match &self.state {
+            BrushState::Idle => None,
+            BrushState::Drawing {
+                current_stroke_key, ..
+            } => Some(*current_stroke_key),
+        }
+    }
+}
+
 impl PenBehaviour for Brush {
     fn init(&mut self, _engine_view: &EngineView) -> WidgetFlags {
         WidgetFlags::default()

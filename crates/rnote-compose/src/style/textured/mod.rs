@@ -19,7 +19,7 @@ use rand_distr::{Distribution, Uniform};
 
 impl Composer<TexturedOptions> for Line {
     fn composed_bounds(&self, options: &TexturedOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width * 0.5)
+        self.bounds().loosened(options.stroke_width.max(0.0) * 0.5)
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &TexturedOptions) {
@@ -34,7 +34,7 @@ impl Composer<TexturedOptions> for Line {
 
 impl Composer<TexturedOptions> for PenPath {
     fn composed_bounds(&self, options: &TexturedOptions) -> Aabb {
-        self.bounds().loosened(options.stroke_width)
+        self.bounds().loosened(options.stroke_width.max(0.0))
     }
 
     fn draw_composed(&self, cx: &mut impl piet::RenderContext, options: &TexturedOptions) {
@@ -47,6 +47,10 @@ impl Composer<TexturedOptions> for PenPath {
         let mut prev = self.start;
 
         for seg in self.segments.iter() {
+            // Bounded like a single line, see [MAX_DOTS].
+            if full_path.elements().len() > MAX_DOTS * ELEMENTS_PER_DOT {
+                break;
+            }
             if seg.end().pos == self.start.pos {
                 options.advance_seed();
                 continue;
@@ -111,9 +115,20 @@ impl Composer<TexturedOptions> for PenPath {
     }
 }
 
+/// The most dots drawn for one line or pen path.
+///
+/// A dot takes about six path elements of 56 bytes each, so this is about 1 GiB of path. Real
+/// drawings stay far below it. It only stops files with absurd sizes from exhausting the memory,
+/// and must never be lowered to where it changes what a real file looks like.
+const MAX_DOTS: usize = 3_000_000;
+const ELEMENTS_PER_DOT: usize = 6;
+
 fn compose_textured_line_path(line: &Line, options: &TexturedOptions) -> kurbo::BezPath {
-    // Return early if line has no length, else Uniform::new() will panic for range with low >= high
-    if (line.end - line.start).length() <= 0.0 {
+    // Return early if line has no length or width, else Uniform::new() will panic for range with
+    // low >= high. The same for sizes that are not finite.
+    let length = (line.end - line.start).length();
+    if !(length > 0.0 && options.stroke_width > 0.0 && (length * options.stroke_width).is_finite())
+    {
         return kurbo::BezPath::new();
     }
 
@@ -140,7 +155,7 @@ fn compose_textured_line_path(line: &Line, options: &TexturedOptions) -> kurbo::
     let distr_dots_rx = Uniform::try_from(range_dots_rx).unwrap();
     let distr_dots_ry = Uniform::try_from(range_dots_ry).unwrap();
 
-    let n_dots = (area * 0.1 * options.density).round() as i32;
+    let n_dots = ((area * 0.1 * options.density).round() as usize).min(MAX_DOTS);
 
     let mut bez_path = kurbo::BezPath::new();
 
@@ -169,4 +184,40 @@ fn compose_textured_line_path(line: &Line, options: &TexturedOptions) -> kurbo::
     }
 
     bez_path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dots(length: f64, width: f64) -> usize {
+        let line = Line {
+            start: Vector2::ZERO,
+            end: Vector2::new(length, 0.0),
+        };
+        let options = TexturedOptions {
+            stroke_width: width,
+            ..Default::default()
+        };
+        compose_textured_line_path(&line, &options)
+            .elements()
+            .iter()
+            .filter(|el| matches!(el, kurbo::PathEl::MoveTo(_)))
+            .count()
+    }
+
+    #[test]
+    fn dots_of_wide_lines_are_all_drawn() {
+        let expected = (4000.0 * 100.0 * 0.1 * TexturedOptions::default().density).round() as usize;
+        assert!(expected > 100_000);
+        assert_eq!(dots(4000.0, 100.0), expected);
+    }
+
+    #[test]
+    fn absurd_lines_are_bounded() {
+        assert!(dots(1e9, 1e3) <= 3_000_000);
+        assert_eq!(dots(f64::INFINITY, 10.0), 0);
+        assert_eq!(dots(10.0, f64::NAN), 0);
+        assert_eq!(dots(10.0, 0.0), 0);
+    }
 }

@@ -10,7 +10,6 @@ use p2d::math::Vector2;
 use rnote_compose::Color;
 use rnote_compose::OverlayRecorder;
 use rnote_compose::overlay::DisplayItem;
-use rnote_compose::shapes::Shapeable;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::error;
 
@@ -106,6 +105,9 @@ pub struct Presentation {
     /// Bounds of strokes that are still being rendered.
     pub placeholders: Vec<Aabb>,
     /// Pen previews and selection, in document coordinates.
+    ///
+    /// The highlight of a selection comes as one [DisplayItem::Group]. Its id stays the same while
+    /// the selection is dragged, rotated or resized, only its transform changes.
     pub overlay: Vec<DisplayItem>,
 }
 
@@ -132,10 +134,7 @@ impl Engine {
         out.placeholders.clear();
 
         // Sorted by layer, then chronologically. The highlighter layer is last.
-        for key in self
-            .store
-            .stroke_keys_as_rendered_intersecting_bounds(viewport)
-        {
+        for key in self.store.stroke_keys_as_rendered_approx(viewport) {
             let Some((images, state)) = self.store.rendering(key) else {
                 continue;
             };
@@ -146,9 +145,7 @@ impl Engine {
                     RenderCompState::Dirty | RenderCompState::BusyRenderingInTask
                 )
             {
-                if let Some(stroke) = self.store.get_stroke_ref(key) {
-                    out.placeholders.push(stroke.bounds());
-                }
+                out.placeholders.extend(self.store.stroke_bounds(key));
                 continue;
             }
 

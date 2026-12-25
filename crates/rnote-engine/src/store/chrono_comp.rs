@@ -1,7 +1,6 @@
 // Imports
 use super::{StrokeKey, StrokeStore};
 use p2d::bounding_volume::Aabb;
-use rayon::slice::ParallelSliceMut;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -85,7 +84,8 @@ impl StrokeStore {
 
     pub(crate) fn update_chrono_to_last(&mut self, key: StrokeKey) {
         if let Some(chrono_comp) = Arc::make_mut(&mut self.chrono_components).get_mut(key) {
-            self.chrono_counter += 1;
+            // a file can hold any number here
+            self.chrono_counter = self.chrono_counter.saturating_add(1);
             Arc::make_mut(chrono_comp).t = self.chrono_counter;
         }
     }
@@ -98,33 +98,21 @@ impl StrokeStore {
     }
 
     pub(crate) fn keys_sorted_chrono_intersecting_bounds(&self, bounds: Aabb) -> Vec<StrokeKey> {
-        let mut keys = self.key_tree.keys_intersecting_bounds(bounds);
+        let mut keys = self.keys_unordered_intersecting_bounds(bounds);
         self.sort_keys_chrono(&mut keys);
         keys
     }
 
     pub(crate) fn keys_sorted_chrono_in_bounds(&self, bounds: Aabb) -> Vec<StrokeKey> {
-        let mut keys = self.key_tree.keys_in_bounds(bounds);
+        let mut keys = self.keys_unordered_in_bounds(bounds);
         self.sort_keys_chrono(&mut keys);
         keys
     }
 
     pub(super) fn sort_keys_chrono(&self, keys: &mut [StrokeKey]) {
         let chrono_components = &self.chrono_components;
-        keys.par_sort_unstable_by(|&first, &second| {
-            if let Some(first_chrono) = chrono_components.get(first)
-                && let Some(second_chrono) = chrono_components.get(second)
-            {
-                let layer_order = first_chrono.layer.cmp(&second_chrono.layer);
-
-                if layer_order != std::cmp::Ordering::Equal {
-                    layer_order
-                } else {
-                    first_chrono.t.cmp(&second_chrono.t)
-                }
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        });
+        // Not in parallel: that would queue behind the renderings in the thread pool.
+        // A total order also for keys without a component, which an inconsistent file can have.
+        keys.sort_unstable_by_key(|&key| chrono_components.get(key).map(|c| (c.layer, c.t)));
     }
 }
